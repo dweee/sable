@@ -2,7 +2,7 @@
   description = "Sable v2: desktop, web, mobile artifacts and native development tooling";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/0d19a549a4d96cf095f8d1f1fcecf2863710ad03";
+    nixpkgs.url = "github:NixOS/nixpkgs/e497a77da5768c4597a382b54a12587900e96a82";
     # Unstable dropped Intel macOS; retain the supported 26.05 package set.
     nixpkgs-intel.url = "github:NixOS/nixpkgs/04967369f959c95053d8a64d7b979bbdcc65e677";
     rust-overlay = {
