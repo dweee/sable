@@ -1,0 +1,61 @@
+name: Sync upstream tests
+"on":
+  pull_request:
+    paths:
+      - 'ci/sync-upstream.py'
+      - 'ci/test-sync-upstream.py'
+      - '.forgejo/workflows/sync-upstream-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ci/sync-upstream.py'
+      - 'ci/test-sync-upstream.py'
+      - '.forgejo/workflows/sync-upstream-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: nix-light
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      NIX_CONFIG: |
+        experimental-features = nix-command flakes
+        accept-flake-config = false
+        sandbox = false
+        filter-syscalls = false
+        connect-timeout = 20
+        stalled-download-timeout = 120
+        download-attempts = 5
+        extra-substituters = https://install.determinate.systems https://cache.lix.systems https://nix-community.cachix.org https://cache.nixos.org/ https://ai.cachix.org https://cache.numtide.com https://codex-desktop-linux.cachix.org https://nix-on-droid.cachix.org https://virby-nix-darwin.cachix.org https://cache.nixos-cuda.org https://cache.flox.dev
+        extra-trusted-public-keys = cache.flakehub.com-3:hJuILl5sVK4iKm86JzgdXW12Y2Hwd5G07qKtHTOcDCM= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= hydra.nixos.org-1:CNHJZBh9K4tP3EKF6FkkgeVYsS3ohTl+oS0Qa8bezVs= cache.lix.systems:aBnZUw8zA7H35Cz2RyKFVs3H4PlGTLawyY5KRbvJR8o= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= ai.cachix.org-1:N9dzRK+alWwoKXQlnn0H6aUx0lU/mspIoz8hMvGvbbc= niks3.numtide.com-1:DTx8wZduET09hRmMtKdQDxNNthLQETkc/yaX7M4qK0g= codex-desktop-linux.cachix.org-1:nX/xy6AdK9hQE24A8ALGjkCKj2ObFmcnemiL5Cid4nk= nix-on-droid.cachix.org-1:56snoMJTXmDRC1Ei24CmKoUqvHJ9XCp+nidK7qkMQrU= lantian:WVGO7vsRMSEN+h7Lp7kv6SAmrkEXgUGbbXm7jMDjBuQ= virby-nix-darwin.cachix.org-1:z9GiEZeBU5bEeoDQjyfHPMGPBaIQJOOvYOOjGMKIlLo= cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M= flox-cache-public-1:7F4OyH7ZCnFhcze3fJdfyXYLQw/aV7GEed86nQ7IsOs= niks3.monke.fail-1:q13GqiZgAxx7SyoLZInXoJjviZMOdNpfG03xs0VUD2M=
+      NIX_REMOTE: daemon
+    container:
+      image: sha256:7c3a57c9ca61aab9d1c743f1af773f3cd65e3c68a0ae447e2cca6d4838de5b0a
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 origin "$SHA"
+          git checkout -q --detach FETCH_HEAD
+      - name: Start isolated Determinate daemon
+        run: |-
+          set -eu
+          nix --version | grep -F 'Determinate Nix 3.24.1'
+          env -u NIX_REMOTE nix-daemon > /tmp/nix-daemon.log 2>&1 &
+          daemon=$!
+          for n in $(seq 1 30); do [ -S /nix/var/nix/daemon-socket/socket ] && break; kill -0 $daemon; sleep 1; done
+          test -S /nix/var/nix/daemon-socket/socket
+          test "$(readlink -f /proc/$daemon/exe)" = "$(readlink -f "$(command -v nix)")"
+          nix store info --store daemon --json
+          printf 'NIX_REMOTE=daemon\n' >> "$GITHUB_ENV"
+      - name: Run sync-upstream regression tests
+        run: nix shell --option accept-flake-config false --no-write-lock-file --inputs-from . nixpkgs#python3 -c python3 ci/test-sync-upstream.py
