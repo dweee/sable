@@ -34,7 +34,7 @@ concurrency:
 jobs:
   test:
     runs-on: nix-light
-    timeout-minutes: 360
+    timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       NIX_CONFIG: |
@@ -342,7 +342,7 @@ jobs:
         --cleanup
   promote:
     runs-on: nix
-    timeout-minutes: 360
+    timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       NIX_CONFIG: |
