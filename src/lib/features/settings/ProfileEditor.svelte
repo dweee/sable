@@ -60,6 +60,7 @@
   import { previewMessage } from '#lib/features/room/timeline/preview-message.js';
   import { rovingFocus } from '#lib/ui/roving-focus.js';
   import { scrollHint } from '#lib/ui/scroll-hint.js';
+  import { isComposingKey } from '#lib/ui/shortcuts/binding.js';
 
   interface Props {
     profile: ProfileView;
@@ -452,6 +453,7 @@
         >
           {#snippet statusField()}
             <div class="status-input">
+              <StatusEmojiPicker bind:value={draft.statusEmoji} />
               <TextInput
                 id="account-status"
                 class="inline-edit"
@@ -461,7 +463,6 @@
                 placeholder={i18n.t('common.statusPlaceholder')}
                 maxlength={MAX_STATUS_TEXT_BYTES}
               />
-              <StatusEmojiPicker bind:value={draft.statusEmoji} />
             </div>
           {/snippet}
           {#snippet nameField()}
@@ -685,7 +686,7 @@
                 aria-label={i18n.t('settings.otherProfileFieldsKeyPlaceholder')}
                 placeholder={i18n.t('settings.otherProfileFieldsKeyPlaceholder')}
                 onkeydown={(event) => {
-                  if (event.key !== 'Enter') return;
+                  if (event.key !== 'Enter' || isComposingKey(event)) return;
                   event.preventDefault();
                   commitExtra();
                 }}

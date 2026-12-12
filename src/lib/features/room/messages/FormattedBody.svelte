@@ -7,12 +7,13 @@
   import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
 
   import { useCoreClient } from '#lib/core/context.js';
+  import { truncateGraphemes } from '#lib/graphemes.js';
   import { i18n } from '#lib/i18n.js';
   import { isPlainClick } from '#lib/ui/plain-click.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
-  import { pixelatedImage } from '#lib/ui/pixelated.js';
   import { animationsPaused, holdStillFrame } from '#lib/ui/still-frame.js';
+  import { remeasureEmote, watchEmotePixelation } from './emote-pixelation.js';
   import Button from '#lib/ui/primitives/Button.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
 
@@ -22,7 +23,7 @@
     parseZonedDatetime,
   } from '#lib/features/composer/time-markup.js';
   import { markAbbreviations } from '../abbreviations';
-  import { formatMessageTimestamp, formatTime } from '#lib/ui/date-time.js';
+  import { formatMessageTimestamp, formatTime, uses24HourClock } from '#lib/ui/date-time.js';
   import { hasRoomAbbreviations, useRoomAbbreviations } from '../room-abbreviations.svelte.js';
   import {
     hasRoomMemberNames,
@@ -34,8 +35,11 @@
     useRoomMediaPreviews,
   } from '../media/room-media-previews.svelte.js';
 
-  import type { MatrixLink } from '#lib/rooms/matrix-link.js';
-  import { parseMatrixLink } from '#lib/rooms/matrix-link.js';
+  import {
+    matrixLinkDestination,
+    parseMatrixLink,
+    type MatrixLink,
+  } from '#lib/rooms/matrix-link.js';
   import { splitVia } from '#lib/rooms/join-address.js';
   import { settingsLinkLabel } from '../settings/settings-link-label';
   import { parseSettingsLink } from '../settings/settings-link';
@@ -182,20 +186,23 @@
     return imageAnchor;
   }
 
-  function pixelateEmote(image: HTMLImageElement): void {
-    if (image.dataset.mxEmoticon === undefined || !image.complete) return;
-    image.classList.toggle(
-      'pixelated',
-      pixelatedImage(preferences.pixelatedImages, image.naturalWidth, image.naturalHeight, {
-        width: image.clientWidth,
-        height: image.clientHeight,
-      })
-    );
+  function pixelateEmotes(html: string) {
+    return (node: HTMLElement) => {
+      void html;
+      void preferences.pixelatedImages;
+      const releases = Array.from(
+        node.querySelectorAll<HTMLImageElement>('img[data-mx-emoticon]'),
+        watchEmotePixelation
+      );
+      return () => {
+        for (const release of releases) release();
+      };
+    };
   }
 
   function paint(image: HTMLImageElement, url: string): void {
     image.onload = () => {
-      pixelateEmote(image);
+      remeasureEmote(image);
       holdStillFrame(image, stillFor(image));
     };
     image.src = url;
@@ -353,7 +360,11 @@
       void html;
       for (const anchor of node.querySelectorAll<HTMLAnchorElement>('a[data-matrix-link="user"]')) {
         const link = parseMatrixLink(anchor.href);
-        if (link?.kind === 'user' && !keepMentionText) {
+        if (
+          link?.kind === 'user' &&
+          !keepMentionText &&
+          !(anchor.dataset.bareUserId !== undefined && anchor.textContent === link.user_id)
+        ) {
           anchor.textContent = mentionLabel(link.user_id, memberNames);
         }
       }
@@ -366,10 +377,6 @@
           chip.ariaLabel = formatMessageTimestamp(zoned.instant);
       }
 
-      for (const image of node.querySelectorAll<HTMLImageElement>('img[data-mx-emoticon]')) {
-        pixelateEmote(image);
-      }
-
       const pattern = abbreviations?.pattern;
       if (pattern) markAbbreviations(node, abbreviations.map, pattern);
     };
@@ -380,9 +387,9 @@
     const zoned = time ? parseZonedDatetime(time.dateTime) : null;
     if (!zoned) return null;
     const local = formatTime(zoned.instant);
-    const utc = formatUtcTime(zoned.instant, preferences.hour24Clock);
+    const utc = formatUtcTime(zoned.instant, uses24HourClock());
     const sender = senderTimezone
-      ? formatTimeInZone(zoned.instant, senderTimezone, preferences.hour24Clock)
+      ? formatTimeInZone(zoned.instant, senderTimezone, uses24HourClock())
       : null;
     return sender
       ? i18n.t('timeline.timeMarkupDetailWithSender', {
@@ -429,7 +436,7 @@
     if (!anchor.isConnected || room === null) return;
     const short =
       snippet.length > EVENT_SNIPPET_LENGTH
-        ? `${snippet.slice(0, EVENT_SNIPPET_LENGTH - 1)}…`
+        ? `${truncateGraphemes(snippet, EVENT_SNIPPET_LENGTH - 1)}…`
         : snippet;
     label.textContent = short ? `${room}: ${short}` : room;
   }
@@ -508,26 +515,46 @@
   }
 
   function linkTarget(anchor: HTMLAnchorElement): string | null {
-    if (anchor.dataset.matrixLink || anchor.dataset.settingsLink) return null;
+    if (anchor.dataset.settingsLink) return null;
     const text = anchor.textContent.trim();
-    return text === anchor.href || text === anchor.getAttribute('href') ? null : anchor.href;
+    if (text === anchor.href || text === anchor.getAttribute('href')) return null;
+    const matrix = anchor.dataset.matrixLink ? parseMatrixLink(anchor.href) : null;
+    const destination = matrix ? matrixLinkDestination(matrix) : anchor.href;
+    return text === destination ? null : destination;
   }
 
   function definitionOf(target: EventTarget | null): HTMLElement | null {
-    let found =
-      target instanceof Element
-        ? target.closest<HTMLElement>(
-            'abbr[data-abbr-definition], .time-chip, img[data-mx-emoticon], a[href]'
-          )
-        : null;
-    if (found instanceof HTMLAnchorElement && !linkTarget(found)) found = null;
-    const spoiler = found?.closest<HTMLElement>('[data-mx-spoiler]');
-    return spoiler && spoiler.ariaPressed !== 'false' ? null : found;
+    if (!(target instanceof Element)) return null;
+    const spoiler = target.closest<HTMLElement>('[data-mx-spoiler]');
+    if (spoiler && spoiler.ariaPressed !== 'false') return null;
+    const matrix = target.closest<HTMLAnchorElement>('a[data-matrix-link]');
+    if (matrix && linkTarget(matrix) !== null) return matrix;
+    const found = target.closest<HTMLElement>(
+      'abbr[data-abbr-definition], .time-chip, img[data-mx-emoticon], a[href]'
+    );
+    return found instanceof HTMLAnchorElement && !linkTarget(found) ? null : found;
   }
 
   function closeDefinition(): void {
     definitionAnchor = null;
     definitionPinned = false;
+  }
+
+  function dismissPinned(): () => void {
+    const offScroll = on(window, 'scroll', closeDefinition, { capture: true });
+    const offPointerDown = on(
+      document,
+      'pointerdown',
+      (event) => {
+        if (!(event.target instanceof Node && definitionAnchor?.contains(event.target)))
+          closeDefinition();
+      },
+      { capture: true }
+    );
+    return () => {
+      offScroll();
+      offPointerDown();
+    };
   }
 
   function handleDefinitionOver(event: PointerEvent | FocusEvent): void {
@@ -590,6 +617,7 @@
       event.preventDefault();
       return;
     }
+    // eslint-disable-next-line no-restricted-syntax -- not a text input
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const target = event.target;
     if (!(target instanceof Element) || !target.matches('[data-mx-spoiler]')) return;
@@ -604,7 +632,9 @@
   {@attach images(renderedHtml, imagesConcealed)}
   {@attach spoilerImages(renderedHtml, imagesConcealed)}
   {@attach relabel(renderedHtml)}
+  {@attach pixelateEmotes(renderedHtml)}
   {@attach holdAnimations}
+  {@attach definitionPinned && dismissPinned}
 >
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html renderedHtml}
@@ -631,7 +661,7 @@
 {/snippet}
 
 {#snippet linkCard()}
-  <span class="link-card">{definition}</span>
+  <bdi dir="ltr" class="link-card">{definition}</bdi>
 {/snippet}
 
 {#if definitionAnchor && definition}
@@ -978,7 +1008,7 @@
   .formatted-body :global(.table-scroll) {
     margin: var(--space-100) 0;
     max-width: 100%;
-    overflow-x: auto;
+    overflow: auto hidden;
     overscroll-behavior-x: contain;
   }
 

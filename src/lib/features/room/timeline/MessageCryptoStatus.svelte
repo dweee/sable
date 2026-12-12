@@ -39,7 +39,7 @@
   const label = $derived(i18n.t(`timeline.shield.title.${KEYS[shield.code]}`));
 </script>
 
-{const Icon = ICONS[shield.code]}
+{const Icon = $derived(ICONS[shield.code])}
 
 <button
   type="button"
@@ -97,16 +97,6 @@
 
     &.critical:active :global(svg) {
       color: var(--crit-main-active);
-    }
-  }
-
-  @media (prefers-reduced-motion: no-preference) {
-    .message-crypto-status:active {
-      scale: 0.96;
-    }
-
-    :global(html:not([data-reduced-motion='on'])) .message-crypto-status {
-      transition: scale var(--motion-fast) var(--ease-smooth-out);
     }
   }
 </style>

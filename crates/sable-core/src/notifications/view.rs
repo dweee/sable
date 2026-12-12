@@ -12,6 +12,7 @@ use matrix_sdk_ui::notification_client::{
 };
 use sable_model::text::visible_name;
 
+use crate::nicknames::Nicknames;
 use crate::preview;
 use crate::protocol::{NotificationView, PushEventView, PushFetchView};
 
@@ -22,7 +23,7 @@ pub async fn fetch_push_event(
     event_id: &EventId,
 ) -> PushFetchView {
     let setup = NotificationProcessSetup::SingleProcess { sync_service };
-    fetch_push_event_with(client, setup, room_id, event_id).await
+    fetch_push_event_with(client, setup, room_id, event_id, &|_| {}).await
 }
 
 pub(super) async fn fetch_push_event_with(
@@ -30,10 +31,13 @@ pub(super) async fn fetch_push_event_with(
     setup: NotificationProcessSetup,
     room_id: &RoomId,
     event_id: &EventId,
+    mark: &(dyn Fn(&'static str) + Sync),
 ) -> PushFetchView {
+    mark("fetch_client");
     let Ok(notifications) = NotificationClient::new(client.clone(), setup).await else {
         return PushFetchView::Unavailable;
     };
+    mark("fetch_context");
     match related_notification(&notifications, client, room_id, event_id).await {
         Ok(NotificationStatus::Event(item))
             if item
@@ -79,6 +83,7 @@ pub(super) async fn fetch_push_event_with(
                 apply_direct_name(&room, &mut event.room_name, is_direct).await;
             }
             if event.sender_display_name.is_none() {
+                mark("fetch_sender");
                 event.sender_display_name = Some(sender_name(client, room_id, &event.sender).await);
             }
             PushFetchView::Event {
@@ -193,15 +198,25 @@ pub async fn notification(
     setup: NotificationProcessSetup,
     room_id: &RoomId,
     event_id: &EventId,
+    nicknames: &Nicknames,
 ) -> Option<NotificationView> {
     let notifications = NotificationClient::new(client.clone(), setup).await.ok()?;
 
     match related_notification(&notifications, client, room_id, event_id).await {
         Ok(NotificationStatus::Event(item)) if item.actions.as_deref().is_some_and(notifies) => {
-            let mut view = view(client.user_id()?.to_owned(), room_id, event_id, *item);
+            let content = event_content(&item);
+            let mut view = view(
+                client.user_id()?.to_owned(),
+                room_id,
+                event_id,
+                *item,
+                content.as_ref(),
+            );
             if let Some(room) = client.get_room(room_id) {
                 apply_direct(&room, &mut view).await;
             }
+            nicknames.apply_notification(&mut view);
+            apply_per_message_profile(&mut view, content.as_ref());
             Some(view)
         }
         _ => None,
@@ -213,6 +228,7 @@ pub(crate) async fn foreground_notification(
     room: &matrix_sdk::Room,
     event_id: &EventId,
     discard_undecryptable: bool,
+    nicknames: &Nicknames,
 ) -> Option<NotificationView> {
     match notifications
         .get_notification_with_context(room.room_id(), event_id)
@@ -221,16 +237,47 @@ pub(crate) async fn foreground_notification(
         Ok(NotificationStatus::Event(item))
             if !(discard_undecryptable && still_encrypted(&item.event)) =>
         {
+            let content = event_content(&item);
             let mut view = view(
                 room.own_user_id().to_owned(),
                 room.room_id(),
                 event_id,
                 *item,
+                content.as_ref(),
             );
             apply_direct(room, &mut view).await;
+            nicknames.apply_notification(&mut view);
+            apply_per_message_profile(&mut view, content.as_ref());
             Some(view)
         }
         _ => None,
+    }
+}
+
+fn event_content(item: &NotificationItem) -> Option<serde_json::Value> {
+    match &item.raw_event {
+        RawNotificationEvent::Timeline(raw) => raw.get_field("content").ok().flatten(),
+        RawNotificationEvent::Invite(_) => None,
+    }
+}
+
+/// A per-message profile's name and avatar win over the account's and a nickname, as in the
+/// timeline. A direct chat is presented as its sender, so it takes them too.
+fn apply_per_message_profile(view: &mut NotificationView, content: Option<&serde_json::Value>) {
+    let Some(profile) = crate::view::per_message_profile(content) else {
+        return;
+    };
+    if let Some(name) = profile.display_name {
+        if view.is_direct {
+            view.room_name.clone_from(&name);
+        }
+        view.sender_name = Some(name);
+    }
+    if let Some(avatar) = profile.avatar_url {
+        view.sender_avatar_url = (!avatar.is_empty()).then_some(avatar);
+        if view.is_direct {
+            view.room_avatar_url.clone_from(&view.sender_avatar_url);
+        }
     }
 }
 
@@ -291,6 +338,7 @@ pub(crate) async fn invite_notification(
             .as_ref()
             .and_then(|member| member.avatar_url().map(ToString::to_string)),
         body: "invited you".to_owned(),
+        emotes: Vec::new(),
         mention: actions.iter().any(Action::is_highlight),
         noisy: Some(actions.iter().any(|action| action.sound().is_some())),
     })
@@ -319,7 +367,12 @@ fn view(
     room_id: &RoomId,
     event_id: &EventId,
     item: NotificationItem,
+    content: Option<&serde_json::Value>,
 ) -> NotificationView {
+    let (body, emotes) = match &item.event {
+        NotificationEvent::Invite(_) => ("invited you".to_owned(), Vec::new()),
+        NotificationEvent::Timeline(event) => preview::describe_authored(event.as_ref(), content),
+    };
     NotificationView {
         user_id,
         room_id: room_id.to_owned(),
@@ -331,23 +384,17 @@ fn view(
         sender: item.event.sender().to_owned(),
         sender_name: item.sender_display_name.and_then(visible_name),
         sender_avatar_url: item.sender_avatar_url,
-        body: body(&item.event),
+        body,
+        emotes,
         mention: item.has_mention.unwrap_or(false),
         noisy: item.is_noisy,
-    }
-}
-
-fn body(event: &NotificationEvent) -> String {
-    match event {
-        NotificationEvent::Invite(_) => "invited you".to_owned(),
-        NotificationEvent::Timeline(event) => preview::describe(event.as_ref()),
     }
 }
 
 pub(super) fn is_rtc_invite(event: &serde_json::Value) -> bool {
     matches!(
         event["type"].as_str(),
-        Some("m.rtc.invite" | "m.rtc.notification" | "org.matrix.msc4075.rtc.notification")
+        Some("m.rtc.invite" | "org.matrix.msc4075.rtc.notification")
     )
 }
 

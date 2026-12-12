@@ -1,12 +1,8 @@
 <script lang="ts">
+  import { roomPermissionsFor } from '#lib/rooms/room-permissions.svelte.js';
   import { matrixLinkAction } from '#lib/rooms/matrix-link.js';
   import { CoreError } from '#src/transport';
-  import type {
-    LobbyAction,
-    RoomPermissionsView,
-    RoomListItemView,
-    SpaceChildEdge,
-  } from '#src/generated/protocol';
+  import type { LobbyAction, RoomListItemView, SpaceChildEdge } from '#src/generated/protocol';
   import BackIcon from 'phosphor-svelte/lib/CaretLeftIcon';
   import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
   import ListBulletsIcon from 'phosphor-svelte/lib/ListBulletsIcon';
@@ -93,6 +89,7 @@
   import { SpaceHierarchyLoader } from './space-hierarchy-loader.svelte';
   import { JoinQueue } from './join-queue.svelte';
   import { scrollHint } from '#lib/ui/scroll-hint.js';
+  import '#lib/ui/primitives/dialog-body.css';
 
   interface Props {
     space: RoomListItemView | null;
@@ -104,6 +101,7 @@
   let settingsOpen = $state(false);
   let leaveOpen = $state(false);
   const core = useCoreClient();
+  const roomPermissions = roomPermissionsFor(core);
   const roomList = useRoomList();
   const spaceSidebar = useSpaceSidebar();
   const joining = new SvelteSet<string>();
@@ -150,10 +148,6 @@
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
     void afterOverlayPops().then(() => goto(target));
   }
-  let permissionsById = $state.raw(new Map<string, RoomPermissionsView>());
-  let permissionsSpace: string | null = null;
-  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- request bookkeeping, never rendered from
-  const requestedPermissions = new Set<string>();
 
   let spaceId = $derived(space?.room_id ?? null);
   let canManage = $derived(canManageIn(spaceId));
@@ -285,30 +279,16 @@
   );
 
   $effect(() => {
-    const targets = permissionTargets;
-    const current = spaceId;
-    if (current !== permissionsSpace) {
-      permissionsSpace = current;
-      requestedPermissions.clear();
-      permissionsById = new Map();
-    }
-    for (const roomId of targets) {
-      if (requestedPermissions.has(roomId)) continue;
-      requestedPermissions.add(roomId);
-      void core.rpc.members
-        .permissions({ room_id: roomId })
-        .then((next) => {
-          if (permissionsSpace !== current) return;
-          permissionsById = new Map([...permissionsById, [roomId, next]]);
-        })
-        .catch((error: unknown) => {
-          console.debug('[sable lobby] permissions unavailable', error);
-        });
+    for (const roomId of permissionTargets) {
+      if (untrack(() => roomPermissions.get(roomId))) continue;
+      roomPermissions.load(roomId).catch((error: unknown) => {
+        console.debug('[sable lobby] permissions unavailable', error);
+      });
     }
   });
 
   function canManageIn(roomId: string | null): boolean {
-    return roomId !== null && (permissionsById.get(roomId)?.can_manage_children ?? false);
+    return roomId !== null && (roomPermissions.get(roomId)?.can_manage_children ?? false);
   }
 
   function boundToParent(joinRule: string | null): boolean {
@@ -318,7 +298,7 @@
   function canLeaveParent(roomId: string): boolean {
     const room = merged.find((candidate) => candidate.room_id === roomId);
     if (!room || !boundToParent(room.join_rule)) return true;
-    return permissionsById.get(roomId)?.can_change_join_rule ?? false;
+    return roomPermissions.get(roomId)?.can_change_join_rule ?? false;
   }
 
   function canDropInto(source: LobbyDragItem, parentId: string): boolean {
@@ -734,7 +714,7 @@
     {/if}
     <Avatar
       id={spaceId}
-      src={space?.avatar_url ?? null}
+      src={space?.display_avatar_url ?? null}
       openable={true}
       name={space?.name ?? ''}
       size="large"
@@ -950,7 +930,7 @@
 </section>
 
 <DialogFrame bind:open={topicOpen} variant="verification" label={i18n.t('room.lobbyTopicTitle')}>
-  <div class="topic-dialog">
+  <div class="dialog-body topic-dialog">
     {#if topicRoom}
       <div class="topic-room">
         <Avatar id={topicRoom.room_id} src={topicRoom.avatar_url} name={label(topicRoom)} />
@@ -1126,7 +1106,6 @@
   }
 
   .topic-dialog {
-    display: grid;
     gap: var(--space-300);
     width: min(32rem, calc(100vw - 2rem));
   }
@@ -1167,7 +1146,6 @@
     color: var(--surface-var-on-container);
     line-height: 1.45;
     margin: 0;
-    max-height: 60dvh;
     overflow: auto;
     overflow-wrap: break-word;
   }

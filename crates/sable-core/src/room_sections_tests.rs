@@ -1,7 +1,7 @@
 use matrix_sdk::ruma::OwnedRoomId;
 
 use super::*;
-use crate::protocol::{NotificationSettingsView, RoomJoinRuleView, SpaceChildEdge};
+use crate::protocol::{NotificationSettingsView, RoomJoinRuleView, SpaceChildEdge, SpaceSortView};
 
 fn id(room_id: &str) -> OwnedRoomId {
     OwnedRoomId::try_from(format!("!{room_id}:example.org")).expect("a room id")
@@ -35,7 +35,9 @@ fn row(room_id: &str) -> Row {
         supports_restricted: false,
         supports_knock_restricted: false,
         space_children: Vec::new(),
+        can_manage_children: false,
         bridge: None,
+        media_previews: None,
         unread: 0,
         notifying: 0,
         highlight: 0,
@@ -46,6 +48,7 @@ fn row(room_id: &str) -> Row {
         },
         counts: RoomUnreadView::default(),
         latest_event: None,
+        group_members: Vec::new(),
     }
 }
 
@@ -283,6 +286,65 @@ fn a_space_lists_its_rooms_then_subspaces_that_hold_a_room() {
             id("deep")
         )]
     );
+}
+
+#[test]
+fn a_space_sort_reorders_rooms_in_every_subspace_and_canonical_keeps_the_admin_order() {
+    let rows = [
+        space("root", &["b", "sub", "a"]),
+        space("sub", &["d", "c"]),
+        named("b", "bravo"),
+        named("a", "alpha"),
+        named("d", "delta"),
+        named("c", "charlie"),
+    ];
+    let (root, sub) = (id("root"), id("sub"));
+    let subspace = |first: &str, second: &str| {
+        vec![format!(
+            "category {root}/{sub} [room {root}/{sub}/{}, room {root}/{sub}/{}]",
+            id(first),
+            id(second)
+        )]
+    };
+
+    let canonical = build(&rows);
+    let section = space_section(&canonical, "root");
+    assert_eq!(section.rooms, ids(&["b", "a"]));
+    assert_eq!(node_keys(&section.subspaces), subspace("d", "c"));
+
+    let sorted = RoomSections::build(
+        &rows,
+        &RoomListOptionsView {
+            space_sort: SpaceSortView::NameAsc,
+            ..RoomListOptionsView::default()
+        },
+    );
+    let section = space_section(&sorted, "root");
+    assert_eq!(section.rooms, ids(&["a", "b"]));
+    assert_eq!(node_keys(&section.subspaces), subspace("c", "d"));
+}
+
+#[test]
+fn a_space_with_its_own_sort_ignores_the_default() {
+    let rows = [
+        space("root", &["b", "a"]),
+        space("other", &["d", "c"]),
+        named("b", "bravo"),
+        named("a", "alpha"),
+        named("d", "delta"),
+        named("c", "charlie"),
+    ];
+    let sections = RoomSections::build(
+        &rows,
+        &RoomListOptionsView {
+            space_sort: SpaceSortView::NameAsc,
+            space_sorts: [(id("root").to_string(), SpaceSortView::Canonical)].into(),
+            ..RoomListOptionsView::default()
+        },
+    );
+
+    assert_eq!(space_section(&sections, "root").rooms, ids(&["b", "a"]));
+    assert_eq!(space_section(&sections, "other").rooms, ids(&["c", "d"]));
 }
 
 #[test]

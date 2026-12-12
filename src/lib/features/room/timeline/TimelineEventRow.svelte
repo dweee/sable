@@ -80,7 +80,7 @@
   style:--name-color-on-dark={row.senderColors.nameColorDark ?? undefined}
   style:transform={row.swipe.offset === 0
     ? undefined
-    : `translateX(${String(-row.swipe.offset)}px)`}
+    : `translateX(calc(${String(-row.swipe.offset)}px * var(--inline-sign)))`}
   style:transition={row.swipe.dragging ? 'none' : undefined}
   onpointerdown={row.pointerDown}
   onpointermove={row.press.move}
@@ -106,11 +106,11 @@
       </span>
     </button>
   {/if}
-  {#if row.swipe.offset > 0}
+  {#if row.swipeIndicator}
     <TimelineSwipeAction
       offset={row.swipe.offset}
       armed={row.swipe.action !== 'none'}
-      members={row.swipeOpensMembers}
+      gesture={row.swipeIndicator}
     />
   {/if}
   {#if row.showActions}
@@ -142,8 +142,8 @@
         actionable={row.actionable}
         onReact={row.actions.onReact}
         {onToggleReaction}
-        onViewReactions={(index: number) => {
-          row.dialogs.open(item, { kind: 'reactions', active: index });
+        onViewReactions={(key: string) => {
+          row.dialogs.open(item, { kind: 'reactions', active: key });
         }}
       />
     </div>
@@ -217,7 +217,8 @@
 
   @media (hover: hover) and (pointer: fine) {
     .message:hover {
-      background-color: var(--surface-container-hover);
+      backdrop-filter: var(--message-hover-backdrop, none);
+      background-color: var(--message-hover-container, var(--surface-container-hover));
     }
 
     .message:hover :global(.message-actions) {

@@ -177,6 +177,7 @@ test('keeps a lock event that arrives before the restored session response', asy
 function fakeTransport(responses: Record<string, unknown> = {}) {
   const listeners = new Set<(event: CoreEvent) => void>();
   const storageFailureListeners = new Set<() => void>();
+  const supersededListeners = new Set<() => void>();
   const sent: { type: string }[] = [];
   const called: { method: string; params: unknown }[] = [];
   const close = vi.fn();
@@ -217,6 +218,10 @@ function fakeTransport(responses: Record<string, unknown> = {}) {
       storageFailureListeners.add(listener);
       return () => storageFailureListeners.delete(listener);
     },
+    subscribeSuperseded: (listener: () => void) => {
+      supersededListeners.add(listener);
+      return () => supersededListeners.delete(listener);
+    },
     subscribeStall: () => () => {},
     setDebugLogs: vi.fn(),
     close,
@@ -239,6 +244,9 @@ function fakeTransport(responses: Record<string, unknown> = {}) {
     },
     emitStorageFailure: () => {
       for (const listener of storageFailureListeners) listener();
+    },
+    emitSuperseded: () => {
+      for (const listener of supersededListeners) listener();
     },
   };
 }
@@ -299,6 +307,27 @@ test('an interrupted storage connection requires an explicit reload', async () =
   fake.emitStorageFailure();
 
   expect(core.storageInterrupted).toBe(true);
+});
+
+test('a superseded tab reloads into the newer core only once it is hidden', async () => {
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  const reload = vi.fn();
+  vi.stubGlobal('document', page);
+  vi.stubGlobal('location', { reload });
+  const fake = fakeTransport({ 'session.restore': session, 'session.list_accounts': [session] });
+  const core = createCoreClient(() => fake.transport);
+
+  await core.start();
+  fake.emitSuperseded();
+
+  expect(core.superseded).toBe(true);
+  expect(reload).not.toHaveBeenCalled();
+
+  page.visibilityState = 'hidden';
+  page.dispatchEvent(new Event('visibilitychange'));
+
+  expect(reload).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
 });
 
 test('resetting caches also drops the persisted room list snapshot', async () => {
@@ -415,6 +444,71 @@ test("logging out forgets that account's recent searches and keeps the others'",
 
   expect(recentSearches(session.user_id)).toEqual([]);
   expect(recentSearches(otherSession.user_id)).toEqual(['rollback plan']);
+});
+
+test('a logout that fails with the session still running changes nothing', async () => {
+  const fake = fakeTransport({
+    'session.restore': session,
+    'session.list_accounts': [session, otherSession],
+    'session.logout': () => Promise.reject(new CoreError(transportFailure('e21'))),
+  });
+  const core = createCoreClient(() => fake.transport);
+  await core.start();
+
+  await expect(core.logout()).rejects.toThrow(CoreError);
+
+  expect(core.session).toEqual(session);
+  expect(core.status).toBe('ready');
+  expect(fake.called.map((call) => call.method)).not.toContain('session.switch_account');
+  core.stop();
+});
+
+test('a logout that fails after the session ended signs out and keeps the account data', async () => {
+  const accounts = { accounts: [session, otherSession] };
+  const fake = fakeTransport({
+    'session.restore': session,
+    'session.list_accounts': () => accounts.accounts,
+    'session.switch_account': otherSession,
+    'session.logout': () => {
+      accounts.accounts = [{ ...session, needs_reauth: true }, otherSession];
+      return Promise.reject(new CoreError(transportFailure('e22')));
+    },
+  });
+  const core = createCoreClient(() => fake.transport);
+  rememberSearch(session.user_id, 'salary review');
+  await core.start();
+  vi.mocked(removeAccountConfiguration).mockClear();
+
+  await expect(core.logout()).rejects.toThrow(CoreError);
+
+  expect(core.session).toEqual(otherSession);
+  expect(core.status).toBe('ready');
+  expect(core.accounts).toEqual(accounts.accounts);
+  expect(fake.deleteAccountStore).not.toHaveBeenCalled();
+  expect(removeAccountConfiguration).not.toHaveBeenCalled();
+  expect(recentSearches(session.user_id)).toEqual(['salary review']);
+  core.stop();
+});
+
+test('a logout that fails after the session ended with no other account ends signed out', async () => {
+  const accounts = { accounts: [session] };
+  const fake = fakeTransport({
+    'session.restore': session,
+    'session.list_accounts': () => accounts.accounts,
+    'session.logout': () => {
+      accounts.accounts = [{ ...session, needs_reauth: true }];
+      return Promise.reject(new CoreError(transportFailure('e23')));
+    },
+  });
+  const core = createCoreClient(() => fake.transport);
+  await core.start();
+
+  await expect(core.logout()).rejects.toThrow(CoreError);
+
+  expect(core.session).toBeNull();
+  expect(core.status).toBe('signed-out');
+  expect(core.accounts).toEqual(accounts.accounts);
+  core.stop();
 });
 
 test('removing an account forgets its recent searches', async () => {
@@ -1387,6 +1481,99 @@ test('soft logout retains the account to reauthenticate', async () => {
   core.stop();
 });
 
+test('a session ended by a failed lifecycle step does not ask to sign in again', async () => {
+  const fake = fakeTransport({
+    'session.restore': session,
+    'session.list_accounts': [session],
+  });
+  const call = fake.call.getMockImplementation();
+  if (!call) throw new Error('missing transport handler');
+  fake.call.mockImplementation((method, params) =>
+    method === 'session.switch_account'
+      ? Promise.reject(new CoreError(transportFailure('e24')))
+      : call(method, params)
+  );
+  const core = createCoreClient(() => fake.transport);
+  await core.start();
+  fake.emit({ type: 'session_ended', reason: 'lifecycle_failed' });
+  expect(core.session).toBeNull();
+  expect(core.reauthenticationAccountId).toBeNull();
+  await vi.waitFor(() => {
+    expect(core.status).not.toBe('authenticating');
+  });
+  expect(core.reauthenticationAccountId).toBeNull();
+  core.stop();
+});
+
+test('a session ended by a failed lifecycle step opens the same account again', async () => {
+  const fake = fakeTransport({
+    'session.restore': otherSession,
+    'session.list_accounts': [session, otherSession],
+    'session.switch_account': otherSession,
+  });
+  const core = createCoreClient(() => fake.transport);
+  await core.start();
+  fake.emit({ type: 'session_ended', reason: 'lifecycle_failed' });
+  await vi.waitFor(() => {
+    expect(core.session?.account_id).toBe(otherSession.account_id);
+  });
+  expect(fake.call).toHaveBeenCalledWith('session.switch_account', {
+    account_id: otherSession.account_id,
+  });
+  expect(fake.call).not.toHaveBeenCalledWith('session.switch_account', {
+    account_id: session.account_id,
+  });
+  core.stop();
+});
+
+test('a restore whose saved logins cannot be opened asks to sign in again', async () => {
+  const accounts = { accounts: [session, otherSession] };
+  const fake = fakeTransport({
+    'session.restore': null,
+    'session.list_accounts': () => accounts.accounts,
+  });
+  const call = fake.call.getMockImplementation();
+  if (!call) throw new Error('missing transport handler');
+  fake.call.mockImplementation((method, params) => {
+    if (method !== 'session.switch_account') return call(method, params);
+    const { account_id } = params as { account_id: string };
+    accounts.accounts = accounts.accounts.map((account) =>
+      account.account_id === account_id ? { ...account, needs_reauth: true } : account
+    );
+    return Promise.reject(new CoreError({ code: 'not_logged_in' }));
+  });
+  const core = createCoreClient(() => fake.transport);
+
+  await core.start();
+
+  expect(core.status).toBe('signed-out');
+  expect(core.reauthenticationAccountId).toBe(session.account_id);
+  core.stop();
+});
+
+test('switching to an account whose saved login cannot be opened shows it needs signing in again', async () => {
+  const accounts = { accounts: [session, otherSession] };
+  const fake = fakeTransport({
+    'session.restore': session,
+    'session.list_accounts': () => accounts.accounts,
+  });
+  const call = fake.call.getMockImplementation();
+  if (!call) throw new Error('missing transport handler');
+  fake.call.mockImplementation((method, params) => {
+    if (method !== 'session.switch_account') return call(method, params);
+    accounts.accounts = [session, { ...otherSession, needs_reauth: true }];
+    return Promise.reject(new CoreError({ code: 'not_logged_in' }));
+  });
+  const core = createCoreClient(() => fake.transport);
+  await core.start();
+
+  await expect(core.switchAccount(otherSession.account_id)).rejects.toThrow();
+
+  expect(core.accounts[1]?.needs_reauth).toBe(true);
+  expect(core.session).toEqual(session);
+  core.stop();
+});
+
 test('a rejected token retains the account to reauthenticate', async () => {
   const accounts = { accounts: [session] };
   const fake = fakeTransport({
@@ -1435,6 +1622,28 @@ test('failed profile lookups cool down across repeated timeline mounts and retry
 
     now.mockReturnValue(61_001);
     await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
+test('a profile the server will not show is remembered as long as a fetched profile', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'not_found' }, 'user_profile');
+  const send = fake.call;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  send.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    now.mockReturnValue(1_800_999);
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    now.mockReturnValue(1_801_001);
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
     expect(send).toHaveBeenCalledTimes(2);
   } finally {
     now.mockRestore();
@@ -1545,7 +1754,7 @@ test('expired profiles remain available for display while a fresh lookup is pend
   try {
     await core.userProfile('@remote:example.org');
     expect(core.cachedUserProfile('@remote:example.org')).toEqual(cached);
-    now.mockReturnValue(121_001);
+    now.mockReturnValue(1_801_001);
     expect(core.cachedUserProfile('@remote:example.org')).toBeNull();
     expect(core.cachedUserProfile('@remote:example.org', true)).toEqual(cached);
 
@@ -1674,10 +1883,10 @@ test('a cancelled queued profile lookup is never sent', async () => {
     for (let index = 0; index < 24; index += 1) void core.userProfile(`@busy${index}:example.org`);
     const cancelled = new AbortController();
     const kept = new AbortController();
-    const first = core.userProfile('@shared:example.org', false, cancelled.signal);
-    const second = core.userProfile('@shared:example.org', false, kept.signal);
+    const first = core.userProfile('@shared:example.org', false, { signal: cancelled.signal });
+    const second = core.userProfile('@shared:example.org', false, { signal: kept.signal });
     const alone = new AbortController();
-    const lonely = core.userProfile('@alone:example.org', false, alone.signal);
+    const lonely = core.userProfile('@alone:example.org', false, { signal: alone.signal });
     await vi.advanceTimersByTimeAsync(0);
     cancelled.abort();
     alone.abort();
@@ -2040,4 +2249,60 @@ test('removing an account removes its cached homeserver configuration', async ()
   await core.removeAccount(otherSession.account_id);
   expect(removeAccountConfiguration).toHaveBeenCalledWith(otherSession.account_id);
   core.stop();
+});
+
+test('a caller can ask for a profile younger than the cache keeps', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  fake.call
+    .mockResolvedValueOnce({ display_name: 'old' })
+    .mockResolvedValueOnce({ display_name: 'new' });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  try {
+    await core.userProfile('@remote:example.org');
+    now.mockReturnValue(121_001);
+    await expect(core.userProfile('@remote:example.org')).resolves.toEqual({
+      display_name: 'old',
+    });
+    await expect(
+      core.userProfile('@remote:example.org', true, { maxAgeMs: 120_000 })
+    ).resolves.toEqual({ display_name: 'new' });
+    expect(fake.call).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
+test('a profile lookup that failed on the network is tried again after a minute', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'unavailable' }, 'user_profile');
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  fake.call.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
+    now.mockReturnValue(61_001);
+    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
+    expect(fake.call).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    core.stop();
+  }
+});
+
+test('a reconnect keeps remembering profiles the server will not show', async () => {
+  const fake = fakeTransport();
+  const core = createCoreClient(() => fake.transport);
+  const failure = new CoreError({ code: 'not_found' }, 'user_profile');
+  fake.call.mockRejectedValue(failure);
+  try {
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    fake.emit({ type: 'sync_status', state: 'offline' });
+    fake.emit({ type: 'sync_status', state: 'live' });
+    await expect(core.userProfile('@hidden:example.org')).rejects.toBe(failure);
+    expect(fake.call).toHaveBeenCalledTimes(1);
+  } finally {
+    core.stop();
+  }
 });

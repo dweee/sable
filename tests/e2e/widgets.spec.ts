@@ -1,3 +1,4 @@
+import en from '../../src/locales/en.json' with { type: 'json' };
 import { expect, test, SIGNED_OUT } from './fixtures/test';
 
 const WIDGET_URL =
@@ -80,7 +81,7 @@ test('removing a widget with permission takes it out of the room state', async (
     .getByRole('button', { name: 'Remove Dashboard' })
     .click();
 
-  await expect(page.locator('.widgets-empty')).toBeVisible();
+  await expect(page.getByText(en.widgets.empty)).toBeVisible();
 
   await expect
     .poll(() =>

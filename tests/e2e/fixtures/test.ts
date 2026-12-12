@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expect, test as base, type Page } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
+import en from '../../../src/locales/en.json' with { type: 'json' };
 import { AuthFlow } from '../pages/AuthFlow';
 import { AppShell } from '../pages/AppShell';
 import { RoomTimeline } from '../pages/RoomTimeline';
@@ -12,7 +13,6 @@ import { MatrixAdmin } from './matrix';
 import { HomeserverProxy } from './proxy';
 import { homeserverStatePath } from './runtime';
 import { cloneableStorageState } from './session-snapshot';
-import { persistedSearchBodies } from './search-snapshot';
 
 export type TimelineHomeserver = TestHomeserver & {
   timelineRoomId: string;
@@ -60,7 +60,7 @@ const SEARCH_SENDER_NAME = 'Alice';
 const SEARCH_MESSAGES_PER_ROOM = 20;
 
 export type SearchCorpus = {
-  statePath: string;
+  context: BrowserContext;
   generalId: string;
   randomId: string;
   clubId: string;
@@ -328,73 +328,39 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         await readerAdmin.join(elsewhereId);
       }
 
-      const statePath = join('tests/e2e/.auth', `search-${suffix}.json`);
-      await saveSignedInState(
-        browser,
-        workerInfo.project.use.baseURL,
-        homeserver.baseUrl,
-        `search-${suffix}`,
-        statePath,
-        async (page) => {
-          const shell = new AppShell(page);
-          const warmRooms = [
-            { roomId: generalId, bodies: searchBodies('General') },
-            { roomId: randomId, bodies: searchBodies('Random') },
-            { roomId: clubhouseId, bodies: ['Clubhouse notice board', 'Clubhouse thread reply'] },
-          ];
-          for (const { roomId, bodies } of warmRooms) {
-            await shell.openRoom(roomId);
-            await expect(
-              page
-                .locator('.timeline-viewport')
-                .getByText(bodies[0], { exact: true })
-                .and(page.locator('[data-plain-body]'))
-            ).toBeVisible({ timeout: 30_000 });
-            // A full navigation can release the worker before its periodic
-            // flush. Finish this room's actual message chunks before leaving.
-            await expect
-              .poll(
-                async () => {
-                  const state = await page.context().storageState({ indexedDB: true });
-                  const persisted = new Set(persistedSearchBodies(state, roomId));
-                  return bodies.filter((body) => !persisted.has(body));
-                },
-                { timeout: 150_000, intervals: [1_000] }
-              )
-              .toEqual([]);
-          }
-          const expected = [
-            { roomId: generalId, bodies: searchBodies('General') },
-            { roomId: randomId, bodies: searchBodies('Random') },
-            { roomId: clubhouseId, bodies: ['Clubhouse notice board', 'Clubhouse thread reply'] },
-          ];
-          // A manifest exists before every message/chunk has been flushed.
-          // Freeze the session only when its persisted index contains the
-          // corpus that every restored search test is promised.
-          await expect
-            .poll(
-              async () => {
-                const state = await page.context().storageState({ indexedDB: true });
-                return expected.map(({ roomId, bodies }) => {
-                  const persisted = new Set(persistedSearchBodies(state, roomId));
-                  return { roomId, missing: bodies.filter((body) => !persisted.has(body)) };
-                });
-              },
-              { timeout: 150_000, intervals: [1_000] }
-            )
-            .toEqual(expected.map(({ roomId }) => ({ roomId, missing: [] })));
-        },
-        async (page) => {
-          await page.addInitScript(() => {
-            localStorage.setItem(
-              'sable-preferences',
-              JSON.stringify({ searchFlushInterval: '20' })
-            );
-          });
-        }
-      );
+      const context = await browser.newContext({
+        baseURL: workerInfo.project.use.baseURL,
+        storageState: SIGNED_OUT,
+      });
+      await context.addInitScript(() => {
+        localStorage.setItem('sable-preferences', JSON.stringify({ searchFlushInterval: '20' }));
+      });
+      const page = await context.newPage();
+      await signInThroughUi(page, homeserver.baseUrl, `search-${suffix}`);
+      const shell = new AppShell(page);
+      for (const roomId of [generalId, randomId, clubhouseId]) {
+        await shell.openRoom(roomId);
+        await expect(page.locator('.timeline-viewport .item[data-event-id]').first()).toBeVisible({
+          timeout: 30_000,
+        });
+      }
+      await page.goto('/search');
+      const field = page.getByRole('combobox', { name: en.common.searchMessages });
+      for (const phrase of ['Welcome to General', 'Welcome to Random', 'Clubhouse notice board']) {
+        await expect
+          .poll(
+            async () => {
+              await field.fill(`"${phrase}"`);
+              return page.locator('.hit-message', { hasText: phrase }).count();
+            },
+            { timeout: 150_000, intervals: [1_000] }
+          )
+          .toBeGreaterThan(0);
+      }
+      await page.close();
 
-      await use({ statePath, generalId, randomId, clubId, clubhouseId, sender });
+      await use({ context, generalId, randomId, clubId, clubhouseId, sender });
+      await context.close();
     },
     { scope: 'worker', timeout: 180_000 },
   ],
@@ -503,11 +469,11 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     await use(new MatrixAdmin(homeserver.baseUrl, homeserver.accessToken, userId));
   },
 
-  scratchRoom: async ({ bootstrap }, use, testInfo) => {
+  scratchRoom: async ({ admin }, use, testInfo) => {
     const name = `Scratch ${String(testInfo.parallelIndex)} ${testInfo.testId}`;
-    const roomId = await bootstrap.createRoom({ name });
+    const roomId = await admin.createRoom({ name });
     // Sync orders rooms by activity, so an empty one can stay outside the window.
-    await bootstrap.sendMessage(roomId, 'Scratch room opened');
+    await admin.sendMessage(roomId, 'Scratch room opened');
     await use({ roomId, name });
   },
   freshLogin: async ({ page, homeserver }, use, testInfo) => {

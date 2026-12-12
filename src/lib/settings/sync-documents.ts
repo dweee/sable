@@ -16,8 +16,8 @@ import {
   parseUngroupedFavourites,
   ungroupedFavourites,
 } from '#lib/rooms/favourite-grouping.svelte.js';
-import { adoptQueue, parseQueue, scheduledQueue } from '#lib/composer/scheduled-queue.svelte.js';
 import { adoptBridgedSpaces, bridgedSpaces } from '#lib/rooms/bridged-spaces.svelte.js';
+import { adoptSpaceSorts, parseSpaceSorts, spaceSorts } from '#lib/rooms/space-sorts.svelte.js';
 import {
   adoptQuietRooms,
   adoptShownRooms,
@@ -37,11 +37,11 @@ import {
   mergeSettings,
   prepareSettings,
   SETTINGS_ACCOUNT_DATA_TYPE,
+  carriesSetting,
 } from './sync.js';
 
 export const WORKSPACE_ACCOUNT_DATA_TYPE = 'moe.sable.next.workspace';
 export const DRAFTS_ACCOUNT_DATA_TYPE = 'moe.sable.next.drafts';
-export const SCHEDULED_ACCOUNT_DATA_TYPE = 'moe.sable.next.scheduled';
 
 const DOCUMENT_VERSION = 1;
 const DRAFT_DEBOUNCE_MS = 5000;
@@ -63,15 +63,19 @@ export const settingsDocument: SyncedDocument = {
   },
 
   merge: mergeSettings,
+  carriesSetting,
 
   adopt(content, firstSync) {
     const keptThemeIds = firstSync
       ? [...customThemes.themes, ...customThemes.tweaks].map((entry) => entry.id)
       : [];
-    const applied = applySettings(content, preferences, customThemes, [
-      ...excludedThemeIds,
-      ...keptThemeIds,
-    ]);
+    const applied = applySettings(
+      content,
+      preferences,
+      customThemes,
+      [...excludedThemeIds, ...keptThemeIds],
+      firstSync ? undefined : isExplicitPreference
+    );
     if (applied === null) return false;
 
     applyPreferences(applied.preferences, applied.keys);
@@ -102,6 +106,7 @@ export function workspaceDocument(
         quietRooms: quietRooms(),
         shownRooms: shownRooms(),
         bridgedSpaces: bridgedSpaces(),
+        spaceSorts: spaceSorts(),
       },
     }),
 
@@ -117,7 +122,8 @@ export function workspaceDocument(
           ungroupedFavourites().length === 0 &&
           quietRooms().length === 0 &&
           shownRooms().length === 0 &&
-          bridgedSpaces().length === 0
+          bridgedSpaces().length === 0 &&
+          Object.keys(spaceSorts()).length === 0
         );
       }
 
@@ -134,6 +140,7 @@ export function workspaceDocument(
       if (has('quietRooms')) adoptQuietRooms(parseQuietRooms(body.quietRooms));
       if (has('shownRooms')) adoptShownRooms(parseQuietRooms(body.shownRooms));
       if (has('bridgedSpaces')) adoptBridgedSpaces(stringList(body.bridgedSpaces));
+      if (has('spaceSorts')) adoptSpaceSorts(parseSpaceSorts(body.spaceSorts));
       return true;
     },
   };
@@ -156,23 +163,6 @@ export function draftsDocumentFor(accountId: string): SyncedDocument {
       if (drafts === null || typeof drafts !== 'object' || Array.isArray(drafts)) return false;
 
       adoptDraftDocuments(drafts as Record<string, unknown>, accountId);
-      return true;
-    },
-  };
-}
-
-export function scheduledDocumentFor(accountId: string): SyncedDocument {
-  return {
-    eventType: SCHEDULED_ACCOUNT_DATA_TYPE,
-    sealed: true,
-
-    snapshot: () => ({ content: { v: DOCUMENT_VERSION, scheduled: scheduledQueue(accountId) } }),
-
-    adopt(content) {
-      const body = versioned(content);
-      if (body === null) return scheduledQueue(accountId).length === 0;
-
-      adoptQueue(parseQueue(body.scheduled), accountId);
       return true;
     },
   };

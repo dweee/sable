@@ -33,6 +33,7 @@ export type RoomCoreMode =
   | 'direct'
   | 'room_name_overflow'
   | 'thread_links'
+  | 'thread_discovery'
   | 'thread_error'
   | 'loading'
   | 'error'
@@ -65,6 +66,7 @@ declare global {
     __e2eAccounts?: SessionInfo[];
     __e2eSwitchAccountError?: boolean;
     __e2eSwitchAccountDelayMs?: number;
+    __e2eUrlPreviewDelayMs?: number;
     __e2eCalls: { method: string; params: unknown }[];
     __e2eProfileSaveError?: boolean;
     __e2eSendError?: string;
@@ -185,6 +187,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       avatar_url: null,
       is_direct: workerMode === 'direct',
       direct_targets: workerMode === 'direct' ? ['@alice:example.test'] : [],
+      group_members: [],
       join_rule: 'invite',
       tags: [],
       state: 'joined',
@@ -197,7 +200,9 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       supports_restricted: false,
       supports_knock_restricted: false,
       space_children: [],
+      can_manage_children: false,
       bridge: null,
+      media_previews: null,
       unread:
         workerMode === 'room_name_overflow'
           ? 0
@@ -215,6 +220,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         sender_label: null,
         kind: 'text',
         body: 'General message 19',
+        emotes: [],
         timestamp: 1_700_000_000_019,
         sending: false,
         event_id: '$general-19:example.test',
@@ -243,6 +249,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         sender_label: null,
         kind: 'text',
         body: 'invited you',
+        emotes: [],
         timestamp: 1_700_000_000_000,
         sending: false,
         event_id: null,
@@ -255,6 +262,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       topic:
         'A topic long enough to clamp: it introduces the space, lists the rules, thanks the moderators and links the map. It repeats itself at length so the hero has something to cut: the rules again, the moderators again, the map again, and a closing paragraph that keeps going well past the three lines the hero shows before it hands the rest to the dialog.',
       room_kind: 'space',
+      can_manage_children: true,
       encrypted: false,
       unread: 0,
       notifying: 0,
@@ -300,7 +308,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
     const joinedRooms: RoomListItemView[] =
       workerMode === 'voice'
         ? [room, secondRoom, invitedRoom, voiceRoom]
-        : workerMode === 'spaces'
+        : workerMode === 'spaces' || workerMode === 'thread_discovery'
           ? [room, secondRoom, invitedRoom, alphaSpace, betaSpace, gammaSpace]
           : workerMode === 'tombstoned'
             ? [room, secondRoom, invitedRoom, tombstonedRoom, successorRoom]
@@ -518,6 +526,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
               sender: item.sender ?? '',
               origin_server_ts: item.timestamp,
               score: 1,
+              matched: [],
               context_before: [],
               context_after: [],
             }))
@@ -631,6 +640,61 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       username: 'loud',
     };
     let activePort: FakePort | null = null;
+    let threadSidebar: {
+      pins: { room_id: string; event_id: string }[];
+      dismissed: { room_id: string; event_id: string }[];
+    } = { pins: [], dismissed: [] };
+    function updateThreadSidebar(
+      roomId: string,
+      eventId: string,
+      key: 'pins' | 'dismissed',
+      enabled: boolean
+    ) {
+      const other = key === 'pins' ? 'dismissed' : 'pins';
+      const keep = (entry: { room_id: string; event_id: string }) =>
+        entry.room_id !== roomId || entry.event_id !== eventId;
+      threadSidebar = {
+        ...threadSidebar,
+        [key]: enabled
+          ? [...threadSidebar[key].filter(keep), { room_id: roomId, event_id: eventId }]
+          : threadSidebar[key].filter(keep),
+        [other]: enabled ? threadSidebar[other].filter(keep) : threadSidebar[other],
+      };
+      return threadSidebar;
+    }
+    const discoveryThreads: TimelineItemView[] = (() => {
+      if (workerMode !== 'thread_discovery') return [];
+      const seed = timelineItems('General')[0];
+      const day = 24 * 60 * 60 * 1000;
+      return [
+        { id: 'release', text: 'Release follow-up', age: 9, replyAge: 0 },
+        { id: 'archive', text: 'Archived discussion', age: 14, replyAge: 12 },
+        { id: 'welcome', text: 'Welcome thread', age: 1, replyAge: 1 },
+      ].map(({ id, text, age, replyAge }): TimelineItemView => ({
+        ...seed,
+        id,
+        event_id: `$${id}:example.test`,
+        timestamp: Date.now() - age * day,
+        content: {
+          kind: 'message',
+          body: text,
+          html: text,
+          msgtype: 'text',
+          edited: false,
+          jumbo: null,
+        },
+        thread_summary: {
+          num_replies: 2,
+          latest_event_id: `$${id}-reply:example.test`,
+          latest_timestamp: Date.now() - replyAge * day,
+          latest_sender: id === 'release' ? '@bob:example.test' : '@alice:example.test',
+          current_user_participated: id !== 'welcome',
+          latest_body: id === 'release' ? 'Ready to ship' : 'A reply',
+          latest_fallback: null,
+          latest_emotes: [],
+        },
+      }));
+    })();
 
     function fakeSections(rooms: readonly RoomListItemView[]): RoomSectionsUpdate {
       const listed = rooms.filter(
@@ -674,7 +738,13 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           section('direct', listed.filter(direct), invited.filter(direct)),
           ...rooms
             .filter((entry) => entry.room_kind === 'space')
-            .map((space) => section(space.room_id, [], [])),
+            .map((space) =>
+              section(
+                space.room_id,
+                workerMode === 'thread_discovery' && space === alphaSpace ? [room] : [],
+                []
+              )
+            ),
         ],
         removed: [],
         badges: rooms
@@ -682,7 +752,20 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           .map((entry) => ({ room_id: entry.room_id, counts: entry.counts })),
         quiet_rooms: [],
         app_badge: null,
-        room_spaces: null,
+        room_spaces:
+          workerMode === 'thread_discovery'
+            ? [
+                {
+                  room_id: room.room_id,
+                  joined: true,
+                  levels: [[alphaSpace.room_id]],
+                  root_name: 'Alpha',
+                  parent: null,
+                  containing: [alphaSpace.room_id],
+                  descendants: [],
+                },
+              ]
+            : null,
       };
     }
 
@@ -789,6 +872,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           return [...items.slice(60), ...arrivals];
         case 'forward_history':
           return items.slice(0, 5);
+        case 'thread_discovery':
+          return roomName === 'General' && items.length >= 2
+            ? [...items.slice(0, -2), discoveryThreads[0], items[items.length - 1]]
+            : items;
         default:
           return items;
       }
@@ -1079,6 +1166,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         saveOnboarding();
         return null;
       },
+      'account.thread_sidebar': () => threadSidebar,
+      'account.set_thread_pin': ({ room_id, event_id, pinned }) =>
+        updateThreadSidebar(room_id, event_id, 'pins', pinned),
+      'account.set_thread_dismissed': ({ room_id, event_id, dismissed }) =>
+        updateThreadSidebar(room_id, event_id, 'dismissed', dismissed),
       'account.sealed_data': (params) => ({
         content: accountData.get(params.event_type) ?? null,
         state: 'plain',
@@ -1132,13 +1224,16 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         return null;
       },
       'messages.edit': () => null,
-      'messages.markdown_to_content': (params) => ({
-        body: params.markdown,
-        formatted_body: null,
-        mentions: { user_ids: [], room: false },
-      }),
       'messages.bulk_redact': () => 0,
       'messages.delete_thread': () => null,
+      'messages.event_reactions': (params) =>
+        workerMode === 'thread_discovery'
+          ? params.event_id === '$release:example.test'
+            ? [{ key: '🚨', senders: ['@bob:example.test'] }]
+            : params.event_id === '$release-reply:example.test'
+              ? [{ key: '✅', senders: ['@bob:example.test'] }]
+              : []
+          : [],
       'messages.reaction_shortcodes': () => [],
       'messages.reaction_event_ids': () => [],
       'messages.redact_reaction': () => null,
@@ -1191,6 +1286,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           sender: '@alice:example.test',
           sender_name: 'Alice',
           body: 'General message 19',
+          emotes: [],
           highlight: true,
           is_direct: false,
           encrypted: true,
@@ -1211,6 +1307,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             sender: '@alice:example.test',
             sender_name: 'Alice',
             body: 'General message 19',
+            emotes: [],
             highlight: true,
             is_direct: false,
             encrypted: true,
@@ -1225,6 +1322,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
             sender: '@a-very-long-localpart-for-a-bot-account:example.test',
             sender_name: null,
             body: null,
+            emotes: [],
             highlight: false,
             is_direct: false,
             encrypted: true,
@@ -1321,7 +1419,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
       'session.known_rooms': () => [],
       'session.integration_manager_terms': () => [],
       'session.integration_manager_url': () => 'https://integrations.example.test/index.html',
-      'search.messages': (params) => ({ hits: searchHits(params), older: null }),
+      'search.messages': (params) => ({ hits: searchHits(params) }),
       'search.peer_start': () => null,
       'rtc.signal': () => null,
       'rtc.close': () => null,
@@ -1338,6 +1436,8 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         memory_bytes: 0,
         memory_budget: 67108864,
         disk_bytes: 0,
+        disk_index_bytes: 0,
+        disk_bookkeeping_bytes: 0,
         disk_budget: 536870912,
         rooms_joined: 0,
         rooms_indexed: 0,
@@ -1345,7 +1445,6 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         rooms_exhausted: 0,
         rooms_failed: 0,
         rooms_blind: 0,
-        rooms_unreadable: 0,
         events_crawled: 0,
         event_budget: 20000,
         batches: 0,
@@ -1392,7 +1491,10 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         delayed_events: false,
         rtc_transports: 'none',
       }),
-      'calls.support': () => ({ has_focus: false, can_join: false }),
+      'calls.support': () => ({
+        has_focus: workerMode === 'thread_discovery' || workerMode === 'voice',
+        can_join: workerMode === 'thread_discovery' || workerMode === 'voice',
+      }),
       'calls.turn_server': () => ({
         username: 'e2e',
         password: 'e2e',
@@ -1461,6 +1563,13 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
           redactable: false,
           visibility: 'always',
         };
+        if (workerMode === 'thread_discovery' && focus.kind === 'thread') {
+          return {
+            subscription,
+            items: discoveryThreads.filter((root) => root.event_id === focus.root_event_id),
+            aggregations: [],
+          };
+        }
         return {
           subscription,
           items: unreadContext
@@ -1648,8 +1757,11 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         return { direction: params.direction, reached_end: reachedEnd };
       },
       'timeline.event_items': (params) => {
-        const room = rooms.get(params.room_id);
-        const items = room ? timelineItems(room.name ?? '') : [];
+        const candidateRoom = rooms.get(params.room_id);
+        const items = [
+          ...(candidateRoom ? timelineItems(candidateRoom.name ?? '') : []),
+          ...(params.room_id === room.room_id ? discoveryThreads : []),
+        ];
         return params.event_ids.flatMap((eventId) =>
           items.filter((candidate) => candidate.event_id === eventId)
         );
@@ -1659,10 +1771,29 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
         main: { unread: 0, notifying: 0, highlight: 0, receipt_event_id: null },
         server_notifications: 0,
         server_highlights: 0,
-        threads: [],
+        unthreaded_receipt_timestamp: null,
+        threads:
+          workerMode === 'thread_discovery'
+            ? [
+                {
+                  root_event_id: '$release:example.test',
+                  unread: 2,
+                  notifying: 0,
+                  highlight: 0,
+                  receipt_event_id: '$previous:example.test',
+                },
+              ]
+            : [],
       }),
       'timeline.timestamp_to_event': () => null,
-      'timeline.list_threads': () => ({ roots: [], next_batch: null }),
+      'timeline.list_threads': ({ room_id, participated }) => ({
+        roots:
+          room_id === room.room_id
+            ? discoveryThreads.filter((root) => !participated || root.id !== 'welcome')
+            : [],
+        next_batch: null,
+      }),
+      'timeline.thread_replies': () => [],
       'timeline.event_source': (params) => {
         if (params.event_id === '$missing:example.test') throw new Error('event not found');
         return {
@@ -1939,6 +2070,7 @@ export async function installFakeCore(page: Page, mode: WorkerMode): Promise<voi
     const replyDelay = (type: string, params: unknown): number => {
       if (workerMode === 'cold_room_details' && type === 'timeline.subscribe') return 750;
       if (type === 'session.switch_account') return window.__e2eSwitchAccountDelayMs ?? 0;
+      if (type === 'messages.url_preview') return window.__e2eUrlPreviewDelayMs ?? 0;
       if (workerMode === 'forward_history' && type === 'timeline.paginate') return 0;
       if (
         type === 'timeline.subscribe' &&

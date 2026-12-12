@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use crate::delayed_events::DelayedEventsSupport;
 use matrix_sdk::deserialized_responses::{EncryptionInfo, VerificationLevel, VerificationState};
 use matrix_sdk::{Client, Room};
+use ruma::api::FeatureFlag;
 use ruma::api::client::sync::sync_events::msc4186 as v5;
 use ruma::events::{StateEventType, room::encrypted::OriginalSyncRoomEncryptedEvent};
 use ruma::serde::Raw;
@@ -10,6 +12,11 @@ use ruma::{OwnedDeviceId, OwnedEventId};
 use serde_json::Value;
 
 pub(super) const STICKY_DURATION_MS: u32 = 3_600_000;
+const MSC4354: &str = "org.matrix.msc4354";
+
+pub(crate) fn supported(features: &BTreeSet<FeatureFlag>) -> bool {
+    features.iter().any(|feature| feature.as_str() == MSC4354)
+}
 
 pub(super) struct StickySync {
     conn_id: String,
@@ -40,12 +47,38 @@ fn authenticated_device(info: Option<&EncryptionInfo>, value: &Value) -> Option<
     if value.get("sender")?.as_str()? != info.sender.as_str() {
         return None;
     }
+    trusted_sender_device(info)
+}
+
+/// The sender device, unless the SDK found a verification violation, a mismatched sender or no
+/// device to link the event to. A device its owner never signed is still accepted.
+pub(super) fn trusted_sender_device(info: &EncryptionInfo) -> Option<OwnedDeviceId> {
     match &info.verification_state {
         VerificationState::Verified
         | VerificationState::Unverified(
             VerificationLevel::UnverifiedIdentity | VerificationLevel::UnsignedDevice,
         ) => info.sender_device.clone(),
         VerificationState::Unverified(_) => None,
+    }
+}
+
+/// The sender device of a call media key, only when its owner cross-signed it (MSC4143).
+pub(super) fn cross_signed_sender_device(info: &EncryptionInfo) -> Option<OwnedDeviceId> {
+    match &info.verification_state {
+        VerificationState::Verified
+        | VerificationState::Unverified(VerificationLevel::UnverifiedIdentity) => {
+            info.sender_device.clone()
+        }
+        VerificationState::Unverified(_) => None,
+    }
+}
+
+pub(super) fn unsigned_sender_device(info: &EncryptionInfo) -> Option<OwnedDeviceId> {
+    match &info.verification_state {
+        VerificationState::Unverified(VerificationLevel::UnsignedDevice) => {
+            info.sender_device.clone()
+        }
+        _ => None,
     }
 }
 

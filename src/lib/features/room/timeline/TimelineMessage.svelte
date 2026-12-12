@@ -229,8 +229,8 @@
     actionable={row.actionable}
     onReact={row.actions.onReact}
     {onToggleReaction}
-    onViewReactions={(index: number) => {
-      row.dialogs.open(item, { kind: 'reactions', active: index });
+    onViewReactions={(key: string) => {
+      row.dialogs.open(item, { kind: 'reactions', active: key });
     }}
   />
 {/snippet}
@@ -357,7 +357,7 @@
     style:--timeline-emote-align={defaultEmoteSize ? 'bottom' : undefined}
     style:transform={row.swipe.offset === 0
       ? undefined
-      : `translateX(${String(-row.swipe.offset)}px)`}
+      : `translateX(calc(${String(-row.swipe.offset)}px * var(--inline-sign)))`}
     style:transition={row.swipe.dragging ? 'none' : undefined}
     onpointerdown={row.pointerDown}
     onpointermove={row.press.move}
@@ -386,12 +386,11 @@
         </span>
       </button>
     {/if}
-    {#if row.swipe.offset > 0}
+    {#if row.swipeIndicator}
       <TimelineSwipeAction
         offset={row.swipe.offset}
         armed={row.swipe.action !== 'none'}
-        edit={row.swipe.action === 'edit'}
-        members={row.swipeOpensMembers}
+        gesture={row.swipeIndicator}
       />
     {/if}
     {#if layout !== 'compact' && !collapsed}
@@ -530,14 +529,24 @@
               {onMatrixLink}
             />
             <!-- After the body, where the edit happened. -->
-            {#if item.content.edited}
+            {#if item.content.edited && row.actions.onEditHistory && !row.selecting}
+              <button
+                class="edited edited-action"
+                type="button"
+                aria-label={i18n.t('timeline.editHistory')}
+                onclick={row.actions.onEditHistory}>{i18n.t('timeline.edited')}</button
+              >
+            {:else if item.content.edited}
               <span class="edited">{i18n.t('timeline.edited')}</span>
             {/if}
             {@render inlineReceiptSlot()}
           </div>
         {:else if item.content.kind === 'redacted'}
           <div
-            class={{ 'content-bubble': layout === 'bubble', 'has-receipts': inlineReceipts }}
+            class={[
+              'redacted-row',
+              { 'content-bubble': layout === 'bubble', 'has-receipts': inlineReceipts },
+            ]}
             style:--receipt-reserve={inlineReceipts ? `${String(receiptWidth)}px` : undefined}
             {@attach inlineReceipts ? receiptReserve : undefined}
           >
@@ -597,7 +606,13 @@
           {@const target = threadTarget}
           <TimelineThreadSummary
             summary={threadSummary}
+            {roomId}
+            rootId={target}
+            rootSender={item.sender}
+            {members}
+            {currentUserId}
             persona={threadPersona}
+            {preview}
             onOpen={() => {
               onOpenThread(target);
             }}
@@ -891,7 +906,8 @@
   @media (hover: hover) and (pointer: fine) {
     .message:hover,
     .message.menu-open {
-      background-color: var(--surface-container-hover);
+      backdrop-filter: var(--message-hover-backdrop, none);
+      background-color: var(--message-hover-container, var(--surface-container-hover));
     }
 
     .message:hover :global(.message-actions) {
@@ -979,23 +995,26 @@
     inset-inline-end: calc(var(--space-200) + var(--font-size-body));
   }
 
+  .redacted-row {
+    align-items: center;
+    column-gap: var(--space-200);
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .redacted-row > :global(.revealed) {
+    flex-basis: 100%;
+  }
+
   .receipt-space {
     display: inline-block;
     inline-size: var(--receipt-reserve);
     user-select: none;
   }
 
-  .has-receipts:global([data-receipt-narrow]) {
-    padding-inline-end: calc(var(--receipt-reserve) + var(--space-200));
-  }
-
   /* Move the badge, not the text: Firefox left-aligns an RTL line after a <br> on reflow. */
   .has-receipts:global([data-receipt-flip]) .receipt-slot {
     inset-inline: 0 auto;
-  }
-
-  .has-receipts:global([data-receipt-narrow]) .receipt-space {
-    display: none;
   }
 
   .message header {
@@ -1088,7 +1107,10 @@
     line-height: var(--line-height-body);
   }
 
-  .has-edited :global(.formatted-body) {
+  .has-edited :global(.formatted-body),
+  .message:not(.layout-bubble)
+    .has-edited
+    :global(.formatted-body > :is(p, sub[data-md='-#']):last-child) {
     display: inline;
   }
 
@@ -1101,7 +1123,8 @@
     flex-shrink: 0;
   }
 
-  .message-time-action {
+  .message-time-action,
+  .edited-action {
     background: none;
     border: 0;
     cursor: pointer;
@@ -1111,8 +1134,15 @@
     white-space: nowrap;
   }
 
-  .message-time-action:hover {
+  .message-time-action:hover,
+  .edited-action:hover {
     text-decoration: underline;
+  }
+
+  @media (pointer: coarse) {
+    .edited-action {
+      pointer-events: none;
+    }
   }
 
   .edited {
@@ -1212,10 +1242,6 @@
     display: flex;
     font-size: inherit;
     gap: var(--space-100);
-  }
-
-  .message.layout-bubble {
-    padding-bottom: var(--space-050);
   }
 
   .message.layout-bubble .message-main {

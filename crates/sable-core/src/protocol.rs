@@ -137,6 +137,8 @@ pub enum RpcCode {
     DocumentLocked,
     /// A key backup this device cannot unlock is already on the server.
     BackupExists,
+    /// A key backup this device can read is turned off for the whole account (MSC4287).
+    BackupPaused,
     /// Secret storage no longer matches the account's identity.
     KeyStorageOutOfSync,
     /// Static: safe to hide UI.
@@ -314,6 +316,20 @@ pub enum CoreEvent {
         #[cfg_attr(feature = "typegen", specta(type = String))]
         room_id: OwnedRoomId,
     },
+    ThreadReply {
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        room_id: OwnedRoomId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        root_id: OwnedEventId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        sender: OwnedUserId,
+        #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+        timestamp: u64,
+    },
+    TimelineGap {
+        #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+        room_id: Option<OwnedRoomId>,
+    },
     TimelinePagination {
         subscription: SubscriptionId,
         loading: bool,
@@ -402,6 +418,11 @@ pub enum CoreEvent {
     },
 
     RoomRulesChanged {
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        room_id: OwnedRoomId,
+    },
+
+    PowerLevelsChanged {
         #[cfg_attr(feature = "typegen", specta(type = String))]
         room_id: OwnedRoomId,
     },
@@ -700,11 +721,15 @@ pub struct SearchMetricsView {
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub documents_loaded: usize,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
-    pub memory_bytes: usize,
+    pub memory_bytes: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
-    pub memory_budget: usize,
+    pub memory_budget: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub disk_bytes: u64,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub disk_index_bytes: u64,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub disk_bookkeeping_bytes: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub disk_budget: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
@@ -719,8 +744,6 @@ pub struct SearchMetricsView {
     pub rooms_failed: usize,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub rooms_blind: usize,
-    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
-    pub rooms_unreadable: usize,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub events_crawled: usize,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
@@ -867,6 +890,8 @@ pub struct CallMemberView {
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub joined_ts: u64,
     pub screen_sharing: bool,
+    pub deafened: bool,
+    pub unverified_device: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -930,6 +955,8 @@ pub struct SearchHitView {
     pub origin_server_ts: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub score: f64,
+    /// Words of `body` to highlight.
+    pub matched: Vec<String>,
     pub context_before: Vec<SearchContextView>,
     pub context_after: Vec<SearchContextView>,
 }
@@ -989,8 +1016,12 @@ pub struct RoomListItemView {
     pub supports_knock_restricted: bool,
     /// Already sorted by `order`, then the child event's age.
     pub space_children: Vec<SpaceChildEdge>,
+    /// `false` for anything but a space.
+    pub can_manage_children: bool,
     /// The network a bridge relays this room from, per its `m.bridge` state.
     pub bridge: Option<BridgeView>,
+    /// The room's own MSC4278 level; `null` when the account's applies.
+    pub media_previews: Option<MediaPreviewsView>,
     pub unread: u32,
     pub notifying: u32,
     pub highlight: u32,
@@ -999,6 +1030,17 @@ pub struct RoomListItemView {
     /// The counts above under the room's mode.
     pub counts: RoomUnreadView,
     pub latest_event: Option<LatestEventView>,
+    /// The people a direct room of several shows in place of an avatar it does not have.
+    pub group_members: Vec<GroupMemberView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct GroupMemberView {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub user_id: OwnedUserId,
+    pub name: Option<String>,
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1033,6 +1075,31 @@ pub enum RoomSortView {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[serde(rename_all = "kebab-case")]
+pub enum SpaceSortView {
+    /// The order the space's admins set.
+    #[default]
+    Canonical,
+    Recent,
+    UnreadFirst,
+    NameAsc,
+    NameDesc,
+}
+
+impl SpaceSortView {
+    pub(crate) const fn room_sort(self) -> Option<RoomSortView> {
+        match self {
+            Self::Canonical => None,
+            Self::Recent => Some(RoomSortView::Recent),
+            Self::UnreadFirst => Some(RoomSortView::UnreadFirst),
+            Self::NameAsc => Some(RoomSortView::NameAsc),
+            Self::NameDesc => Some(RoomSortView::NameDesc),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum BadgeModeView {
     #[default]
@@ -1047,6 +1114,9 @@ pub enum BadgeModeView {
 pub struct RoomListOptionsView {
     pub room_sort: RoomSortView,
     pub direct_sort: RoomSortView,
+    pub space_sort: SpaceSortView,
+    /// Replaces `space_sort` in the spaces it names.
+    pub space_sorts: std::collections::HashMap<String, SpaceSortView>,
     pub ungrouped_favourites: Vec<String>,
     pub subspace_depth: u32,
     pub badge_default_direct: BadgeModeView,
@@ -1064,6 +1134,8 @@ impl Default for RoomListOptionsView {
         Self {
             room_sort: RoomSortView::Recent,
             direct_sort: RoomSortView::Recent,
+            space_sort: SpaceSortView::Canonical,
+            space_sorts: std::collections::HashMap::new(),
             ungrouped_favourites: Vec::new(),
             subspace_depth: 3,
             badge_default_direct: BadgeModeView::All,
@@ -1612,6 +1684,7 @@ pub struct ForwardedView {
     pub timestamp: Option<u64>,
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub room_id: Option<OwnedRoomId>,
+    pub room_name: Option<String>,
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub event_id: Option<OwnedEventId>,
     #[cfg_attr(feature = "typegen", specta(optional, type = Option<String>))]
@@ -1900,6 +1973,20 @@ pub struct CallCompatibilityView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "wire type mirroring the protocol"
+)]
+pub struct ServerSupportView {
+    pub sliding_sync: bool,
+    pub delayed_events: bool,
+    pub sticky_events: bool,
+    pub profile_propagation: bool,
+    pub unredacted_events: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum RtcTransportSource {
     Endpoint,
@@ -2102,6 +2189,15 @@ pub struct EditVersionView {
     pub html: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct ThreadReplyView {
+    pub event_id: String,
+    pub sender: String,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub timestamp: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
 pub struct ThreadSummaryView {
@@ -2111,9 +2207,19 @@ pub struct ThreadSummaryView {
     /// fallback like a reply preview. Absent for a local echo or an unloaded
     /// event.
     pub latest_event_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional, type = Option<specta_typescript::Number>))]
+    pub latest_timestamp: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    pub latest_sender: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", specta(optional))]
+    pub current_user_participated: Option<bool>,
     pub latest_body: Option<String>,
     /// What the latest reply was when it has no body to show.
     pub latest_fallback: Option<ReplyFallbackView>,
+    pub latest_emotes: Vec<PreviewEmote>,
 }
 
 /// Without this a failed send renders as an ordinary message.
@@ -2339,6 +2445,11 @@ pub enum TimelineItemContentView {
         reason: Option<String>,
         #[cfg_attr(feature = "typegen", specta(optional))]
         redacted_by: Option<String>,
+        #[cfg_attr(feature = "typegen", specta(optional))]
+        redaction_id: Option<String>,
+        /// Stripped by a server with no redaction event behind it, as servers
+        /// do with history the room hides from before you joined.
+        pruned: bool,
     },
     UnableToDecrypt {
         reason: UtdCauseView,
@@ -2352,6 +2463,12 @@ pub enum TimelineItemContentView {
         /// back to a raw user id.
         display_name: Option<String>,
         reason: Option<String>,
+        /// MSC4293: a ban or leave that asks for the member's events to be removed, which
+        /// counts when someone else sent it. Only the core reads it, to decide which rows it
+        /// shows as deleted.
+        #[serde(skip)]
+        #[cfg_attr(feature = "typegen", specta(skip))]
+        removes_events: bool,
     },
     /// A display name or avatar change on an already-joined member. Separate
     /// from `Membership` because clients hide these by default.
@@ -2805,6 +2922,7 @@ pub struct NotificationView {
     pub sender_name: Option<String>,
     pub sender_avatar_url: Option<String>,
     pub body: String,
+    pub emotes: Vec<PreviewEmote>,
     pub mention: bool,
     pub noisy: Option<bool>,
 }
@@ -2857,6 +2975,7 @@ pub struct LatestEventView {
     /// Plain text: a list row must not run untrusted HTML. For a non-text
     /// `kind` this is the caption or poll question, empty when there is none.
     pub body: String,
+    pub emotes: Vec<PreviewEmote>,
     #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
     pub timestamp: Option<u64>,
     pub sending: bool,
@@ -3346,6 +3465,7 @@ pub struct InboxItemView {
     pub sender: String,
     pub sender_name: Option<String>,
     pub body: Option<String>,
+    pub emotes: Vec<PreviewEmote>,
     pub highlight: bool,
     pub is_direct: bool,
     pub encrypted: bool,
@@ -3367,4 +3487,20 @@ pub struct BookmarkView {
     pub event_ts: u64,
     #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
     pub bookmarked_ts: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct ThreadRefView {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub room_id: OwnedRoomId,
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub event_id: OwnedEventId,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct ThreadSidebarView {
+    pub pins: Vec<ThreadRefView>,
+    pub dismissed: Vec<ThreadRefView>,
 }

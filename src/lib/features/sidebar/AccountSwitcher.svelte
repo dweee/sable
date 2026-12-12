@@ -25,7 +25,9 @@
   import { ownPresence } from '#lib/rooms/presence-override.svelte.js';
   import { resolveUserStatus } from '#lib/rooms/user-status.js';
   import ProfileCard from '#lib/ui/primitives/ProfileCard.svelte';
+  import StatusEmoji from '#lib/ui/primitives/StatusEmoji.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
+  import { toasts } from '#lib/ui/toasts.svelte.js';
   import AccountMenuItems from './AccountMenuItems.svelte';
   import { AccountDirectory } from './account-directory.svelte.js';
   import { SignOutGuard } from './sign-out-guard.svelte.js';
@@ -73,6 +75,9 @@
     try {
       await core.switchAccount(accountId);
       await goto(resolve('/(app)/rooms'));
+    } catch (cause) {
+      console.warn('[sable nav] switching account failed', cause);
+      toasts.error(i18n.t('nav.switchAccountFailed'));
     } finally {
       switching = false;
     }
@@ -210,9 +215,7 @@
             aria-label={i18n.t('nav.editStatus')}
           >
             <p class="account-profile-status-text explicit-scrollbar" role="region">
-              {#if userStatus?.emoji}<span class="account-profile-status-emoji"
-                  >{userStatus?.emoji}</span
-                >{/if}
+              <StatusEmoji emoji={userStatus?.emoji} />
               {#if userStatus?.text}{userStatus?.text}{:else}<span
                   class="account-profile-status-placeholder"
                   >{i18n.t('common.statusPlaceholder')}</span
@@ -283,10 +286,6 @@
     position: relative;
   }
 
-  :global(.sidebar-popover .profile-card:not([style*='--profile-hero']) .profile-card-identity) {
-    padding-bottom: var(--space-150);
-  }
-
   :global(.quick-tool > .account-presence) {
     inset-inline-end: -0.125rem;
     bottom: -0.125rem;
@@ -323,14 +322,11 @@
 
   :global(.account-profile-header .profile-card-status):has(.account-profile-status-button:hover) {
     filter: brightness(1.1);
-    translate: 0 -1px;
   }
 
   @media (prefers-reduced-motion: no-preference) {
     :global(html:not([data-reduced-motion='on']) .account-profile-header .profile-card-status) {
-      transition:
-        filter var(--motion-normal) var(--motion-easing-standard),
-        translate var(--motion-fast) var(--ease-smooth-out);
+      transition: filter var(--motion-normal) var(--motion-easing-standard);
     }
   }
 

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.text.format.DateFormat
 import android.util.Log
 import android.util.Base64
 import android.webkit.WebView
@@ -29,11 +30,17 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.text.util.LocalePreferences
+import androidx.core.text.util.LocalePreferences.FirstDayOfWeek
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.FutureTask
@@ -52,6 +59,7 @@ class MainActivity : TauriActivity() {
   private external fun nativeInitSystemBars()
   private external fun nativeSentryConsent(enabled: Boolean)
   private external fun nativeNetworkChanged(available: Boolean, unmetered: Boolean)
+  private external fun nativeProxyRelay(filesDir: String): String?
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var fullscreenClient: FullscreenChromeClient? = null
   private var mainWebView: WebView? = null
@@ -71,6 +79,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     // Before Tauri starts the core, which reads saved logins.
     Secrets.install(this)
+    nativeProxyRelay(filesDir.absolutePath)?.let(::routeWebViewThrough)
     val reporting = getSharedPreferences("sentry", MODE_PRIVATE).getBoolean("enabled", false)
     NativeSentry.apply(this, reporting)
     enableEdgeToEdge()
@@ -90,6 +99,19 @@ class MainActivity : TauriActivity() {
     startNetworkMonitor()
     stageShareIntent(intent)
     heldAnswer?.let { CallAnswer.answerAfterUnlock(this, it, ::deliverIntent) }
+  }
+
+  private fun routeWebViewThrough(proxy: String?) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+      if (proxy != null) Log.e("Sable", "This WebView cannot use a proxy, its requests connect directly")
+      return
+    }
+    val controller = ProxyController.getInstance()
+    if (proxy == null) {
+      controller.clearProxyOverride(mainExecutor) {}
+    } else {
+      controller.setProxyOverride(ProxyConfig.Builder().addProxyRule(proxy).build(), mainExecutor) {}
+    }
   }
 
   private fun unmetered(capabilities: NetworkCapabilities) =
@@ -156,6 +178,7 @@ class MainActivity : TauriActivity() {
     // The page plays its own long-press feedback; the WebView's would be a second buzz.
     webView.isHapticFeedbackEnabled = false
     webView.addJavascriptInterface(SystemTheme(), "__sableAndroidSystemTheme")
+    webView.addJavascriptInterface(SystemTimeFormat(), "__sableAndroidTimeFormat")
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {
         webView.evaluateJavascript(
@@ -179,6 +202,23 @@ class MainActivity : TauriActivity() {
     @JavascriptInterface
     fun isDarkMode(): Boolean =
       resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+  }
+
+  @Keep
+  private inner class SystemTimeFormat {
+    @JavascriptInterface
+    fun is24HourFormat(): Boolean = DateFormat.is24HourFormat(this@MainActivity)
+
+    /** 0 is Sunday. LocalePreferences sees the Android 14 regional override that Calendar ignores. */
+    @JavascriptInterface
+    fun firstDayOfWeek(): Int {
+      val days = listOf(
+        FirstDayOfWeek.SUNDAY, FirstDayOfWeek.MONDAY, FirstDayOfWeek.TUESDAY, FirstDayOfWeek.WEDNESDAY,
+        FirstDayOfWeek.THURSDAY, FirstDayOfWeek.FRIDAY, FirstDayOfWeek.SATURDAY
+      )
+      val day = days.indexOf(LocalePreferences.getFirstDayOfWeek())
+      return if (day >= 0) day else Calendar.getInstance().firstDayOfWeek - Calendar.SUNDAY
+    }
   }
 
   override fun onConfigurationChanged(newConfig: Configuration) {
@@ -220,7 +260,10 @@ class MainActivity : TauriActivity() {
     val action = intent?.action ?: return
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
 
-    val batchDir = File(File(dataDir, "share_inbox"), "${System.currentTimeMillis()}-${UUID.randomUUID()}")
+    val batchId = "${System.currentTimeMillis()}-${UUID.randomUUID()}"
+    val stagingRoot = File(dataDir, "share_staging")
+    stagingRoot.deleteRecursively()
+    val batchDir = File(stagingRoot, batchId)
     batchDir.mkdirs()
     val items = JSONArray()
 
@@ -256,6 +299,13 @@ class MainActivity : TauriActivity() {
           ?.let { (userId, roomId) -> put("target", JSONObject().put("userId", userId).put("roomId", roomId)) }
       }.toString()
     )
+    val inbox = File(dataDir, "share_inbox").apply { mkdirs() }
+    if (!batchDir.renameTo(File(inbox, batchId))) {
+      Log.w("ShareTarget", "could not publish share batch $batchId")
+      batchDir.deleteRecursively()
+      return
+    }
+    mainWebView?.evaluateJavascript("window.dispatchEvent(new Event('sable:share-received'))", null)
   }
 
   /** Any app can send this activity a shortcut id, so only trust the ones published here. */
@@ -557,6 +607,14 @@ class MainActivity : TauriActivity() {
           shownBarsBehavior = null
         }
       }
+    }
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
+    fun setWebViewProxyNative(proxy: String?) {
+      val activity = instance ?: return
+      activity.runOnUiThread { activity.routeWebViewThrough(proxy) }
     }
 
     @Keep
