@@ -2,6 +2,7 @@ import type { ImagePackView, MemberView, RoomListItemView } from '#src/generated
 import { expect, test } from 'vitest';
 
 import { roomSpaces } from '#lib/model/model.js';
+import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 
 import { memberView } from '#lib/test-support/room-views.js';
 
@@ -145,6 +146,14 @@ test('a shortcode with no pack match still finds a native emoji', () => {
   expect(suggestions[0]?.detail).toBe(':joy:');
 });
 
+test('emote matching ignores underscores in the shortcode and the query', () => {
+  const packs = suggestionsFor(emoteQuery('neofoxbox'), [], [emote('neofox_box')], []);
+  const native = suggestionsFor(emoteQuery('hearteyes'), [], [], []);
+
+  expect(packs[0]?.label).toBe(':neofox_box:');
+  expect(native[0]?.detail).toBe(':heart_eyes:');
+});
+
 test('no query means no suggestions', () => {
   expect(suggestionsFor(null, [member('@one:example.org', 'One')], [emote('wave')], [])).toEqual(
     []
@@ -159,8 +168,31 @@ test('slash commands are filtered by their name', () => {
   ]);
 });
 
-test('gif is available as a slash command', () => {
-  expect(suggestionsFor(commandQuery('gif'), [], [], []).map((item) => item.id)).toEqual(['gif']);
+test('a bare slash lists the GIF command', () => {
+  const ids = suggestionsFor(commandQuery(''), [], [], []).map((item) => item.id);
+  expect(ids).toContain('gif');
+});
+
+test('developer commands are offered only with developer tools on', () => {
+  const ids = () => suggestionsFor(commandQuery('raw'), [], [], []).map((item) => item.id);
+  const developerTools = preferences.developerTools;
+  try {
+    setPreference('developerTools', false);
+    expect(ids()).toEqual([]);
+    const bot = parseBotCommand({
+      sender: '@bot:example.org',
+      sender_name: null,
+      sender_avatar: null,
+      content: { command: 'raw' },
+    });
+    expect(
+      suggestionsFor(commandQuery('raw'), [], [], [], undefined, null, null, bot ? [bot] : [])
+    ).toEqual([]);
+    setPreference('developerTools', true);
+    expect(ids()).toEqual(expect.arrayContaining(['raw', 'rawmsg', 'rawacc']));
+  } finally {
+    setPreference('developerTools', developerTools);
+  }
 });
 
 test('rooms match their name or alias and insert a # label', () => {

@@ -20,6 +20,7 @@ import { toasts } from '#lib/ui/toasts.svelte.js';
 
 const screenAudio = vi.hoisted(() => ({
   screenAudioSupported: vi.fn(() => false),
+  screenAudioFromDisplay: vi.fn(() => false),
   captureScreenAudio: vi.fn<() => Promise<MediaStreamTrack>>(),
   stopScreenAudio: vi.fn(() => Promise.resolve()),
   unmuteScreenAudio: vi.fn(() => Promise.resolve()),
@@ -367,6 +368,27 @@ test.each([false, true])(
     }
   }
 );
+
+test('Windows system audio rides on the display capture instead of native capture', async () => {
+  screenAudio.screenAudioSupported.mockReturnValue(true);
+  screenAudio.screenAudioFromDisplay.mockReturnValue(true);
+  const fixture = roomFixture();
+  const transport = createLivekitTransport({ encryptMedia: false, createRoom: () => fixture.room });
+  try {
+    await transport.connect(connectOptions);
+    await transport.capabilities.screenShare?.setEnabled(true, { kind: 'system', exclude: [] });
+    expect(fixture.localParticipant.setScreenShareEnabled).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({ systemAudio: 'include' }),
+      expect.anything()
+    );
+    expect(screenAudio.captureScreenAudio).not.toHaveBeenCalled();
+  } finally {
+    await transport.disconnect();
+    screenAudio.screenAudioSupported.mockReturnValue(false);
+    screenAudio.screenAudioFromDisplay.mockReturnValue(false);
+  }
+});
 
 test('screen quality changes apply the next time the screen is shared', async () => {
   preferences.callScreenCodec = 'vp9';
@@ -751,7 +773,7 @@ test('a share without our own audio capture asks the browser for stereo system a
         restrictOwnAudio: true,
       }) as unknown,
     }),
-    expect.objectContaining({ forceStereo: false, dtx: true, red: true })
+    expect.objectContaining({ forceStereo: true, dtx: false, red: false })
   );
 
   await transport.capabilities.screenShare?.setEnabled(false);
@@ -767,7 +789,7 @@ test.each(['missing', 'ended'])(
       fixture.localParticipant.getTrackPublication.mockImplementation(
         (source?: string) =>
           (source === 'screen_share_audio'
-            ? { track: { mediaStreamTrack: { readyState: 'ended' } } }
+            ? { track: { mediaStreamTrack: { readyState: 'ended', getSettings: () => ({}) } } }
             : undefined) as never
       );
     }
@@ -799,7 +821,7 @@ test('accepts live macOS display audio', async () => {
   fixture.localParticipant.getTrackPublication.mockImplementation(
     (source?: string) =>
       (source === 'screen_share_audio'
-        ? { track: { mediaStreamTrack: { readyState: 'live' } } }
+        ? { track: { mediaStreamTrack: { readyState: 'live', getSettings: () => ({}) } } }
         : undefined) as never
   );
   const transport = createLivekitTransport({ encryptMedia: false, createRoom: () => fixture.room });
@@ -821,7 +843,7 @@ test('publishes the screen audio beside the share, and tears it down with it', a
   expect(screenAudio.captureScreenAudio).toHaveBeenCalledWith({ kind: 'apps', include: ['mpv'] });
   expect(participant.publishTrack).toHaveBeenCalledWith(
     expect.anything(),
-    expect.objectContaining({ source: 'screen_share_audio', forceStereo: false })
+    expect.objectContaining({ source: 'screen_share_audio', forceStereo: true })
   );
   expect(screenAudio.unmuteScreenAudio).toHaveBeenCalledOnce();
   expect(screenAudio.unmuteScreenAudio.mock.invocationCallOrder[0]).toBeGreaterThan(

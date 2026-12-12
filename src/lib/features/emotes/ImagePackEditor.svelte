@@ -19,12 +19,14 @@
   import DialogFrame from '#lib/ui/primitives/DialogFrame.svelte';
   import FormField from '#lib/ui/primitives/FormField.svelte';
   import IconButton from '#lib/ui/primitives/IconButton.svelte';
+  import SearchField from '#lib/ui/primitives/SearchField.svelte';
   import SettingsRow from '#lib/ui/primitives/SettingsRow.svelte';
   import SettingsSection from '#lib/ui/primitives/SettingsSection.svelte';
   import Switcher from '#lib/ui/primitives/Switcher.svelte';
   import Switch from '#lib/ui/primitives/Switch.svelte';
   import TextArea from '#lib/ui/primitives/TextArea.svelte';
   import TextInput from '#lib/ui/primitives/TextInput.svelte';
+  import { isComposingKey } from '#lib/ui/shortcuts/binding.js';
   import { holdUnsaved } from '#lib/ui/unsaved-guard.js';
   import { VirtualWindow } from '#lib/ui/virtual-window.svelte.js';
   import { uprightImageBytes } from '#lib/ui/upright-jpeg.js';
@@ -33,6 +35,7 @@
     ALL_USAGES,
     emptyDraft,
     invalidShortcode,
+    matchingImages,
     normalizeShortcode,
     packDraft,
     shortcodeWithoutExtension,
@@ -89,12 +92,15 @@
   );
   let leaving = $state.raw<{ proceed: () => void; stay?: () => void } | null>(null);
 
+  let query = $state('');
+  let shownImages = $derived(matchingImages(current.images, query));
+
   const imageWindow = new VirtualWindow(() => ({
-    count: current.images.length,
-    key: (index) => current.images[index].shortcode,
+    count: shownImages.length,
+    key: (index) => shownImages[index].shortcode,
     estimate: ESTIMATED_ROW_HEIGHT,
     overscan: OVERSCAN_ROWS,
-    keep: current.images.findIndex((image) => image.shortcode === (renaming ?? focused)),
+    keep: shownImages.findIndex((image) => image.shortcode === (renaming ?? focused)),
   }));
 
   // The editor is hosted in several scroll areas, so the list finds the one around it.
@@ -489,7 +495,8 @@
               disabled={busy}
               {@attach focusWhenAdded(entry.preview)}
               onkeydown={(event: KeyboardEvent) => {
-                if (event.key === 'Enter' && rejected === null) void apply();
+                if (event.key === 'Enter' && !isComposingKey(event) && rejected === null)
+                  void apply();
               }}
             />
             <IconButton
@@ -509,14 +516,20 @@
     {/if}
 
     {#if current.images.length > 0}
+      <div class="settings-form">
+        <SearchField bind:value={query} label={i18n.t('emotes.searchImages')} />
+      </div>
+      {#if shownImages.length === 0}
+        <p class="status settings-form">{i18n.t('emotes.noImageMatches')}</p>
+      {/if}
       <ul
         class="settings-rows"
         style:padding-block="{imageWindow.spaceBefore}px {imageWindow.spaceAfter}px"
         {@attach scrollAncestor}
         {@attach imageWindow.start}
       >
-        {#each imageWindow.items as { index } (current.images[index]?.shortcode)}
-          {@const image = current.images[index]}
+        {#each imageWindow.items as { index } (shownImages[index]?.shortcode)}
+          {@const image = shownImages[index]}
           <SettingsRow
             title=":{image.shortcode}:"
             description={image.body ?? undefined}
@@ -564,7 +577,7 @@
                   bind:value={renameDraft}
                   aria-label={i18n.t('emotes.shortcode')}
                   onkeydown={(event: KeyboardEvent) => {
-                    if (event.key === 'Enter') {
+                    if (event.key === 'Enter' && !isComposingKey(event)) {
                       commitRename(image);
                       if (rejected === null) void apply();
                     }
@@ -576,7 +589,7 @@
                   aria-label={i18n.t('emotes.body')}
                   placeholder={i18n.t('emotes.body')}
                   onkeydown={(event: KeyboardEvent) => {
-                    if (event.key === 'Enter') {
+                    if (event.key === 'Enter' && !isComposingKey(event)) {
                       commitRename(image);
                       if (rejected === null) void apply();
                     }

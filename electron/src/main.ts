@@ -1,5 +1,6 @@
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   desktopCapturer,
   dialog,
@@ -54,6 +55,7 @@ import {
 import { enforcePermissions } from './permissions';
 import { flushWritesBeforeQuit, writeJson } from './persistence';
 import { spellCheckerLanguages } from './spellcheck';
+import { forgetSystemTimeFormat, systemTimeFormat } from './system-time-format';
 import { writeDownload } from './downloads';
 import { shareFile } from './share';
 import { readThemeFile } from './theme-files';
@@ -61,13 +63,13 @@ import * as screenAudio from './screen-audio';
 import { available as screenAudioAvailable } from './audiofox';
 import { screenShareStreams } from './screen-share';
 import { initSentry, setTelemetryConsent } from './sentry';
-import { readSettings, sanitize } from './settings';
+import { inputModeBlinkSettings, readSettings, sanitize } from './settings';
 import { captureCorePanic, ignoreBrokenPipes } from './stdio';
 import { importTauriConfig } from './tauri-import';
 import { relaunchOptions } from './relaunch';
 import { closeAction, DesktopTray, hideToTray } from './tray';
 import { waitForTrayHost } from './tray-host';
-import { registerUpdater, setUpdateChannel, supportsAutoUpdate } from './updater';
+import { registerUpdater, supportsAutoUpdate } from './updater';
 import {
   MIN_HEIGHT,
   MIN_WIDTH,
@@ -152,8 +154,7 @@ function setFeatures(enable: string[], disable: string[]): void {
 }
 
 if (!settings.hardwareAcceleration) app.disableHardwareAcceleration();
-// In Flatpak a denied camera portal request leaves enumerateDevices() pending forever.
-const enabledFeatures = isFreedesktop && !process.env.FLATPAK_ID ? ['WebRtcPipeWireCamera'] : [];
+const enabledFeatures = isFreedesktop ? ['WebRtcPipeWireCamera'] : [];
 if (settings.hardwareAcceleration && settings.hardwareVideoEncode) {
   enabledFeatures.push('AcceleratedVideoEncoder');
 }
@@ -169,6 +170,8 @@ setFeatures(enabledFeatures, [
   ...(isFreedesktop ? ['WaylandWpColorManagerV1'] : []),
 ]);
 if (!settings.smoothScrolling) app.commandLine.appendSwitch('disable-smooth-scrolling');
+const blinkSettings = inputModeBlinkSettings(settings.inputMode);
+if (blinkSettings) app.commandLine.appendSwitch('blink-settings', blinkSettings);
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.platform === 'win32') app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
@@ -475,7 +478,6 @@ ipcMain.on('sable-apply-settings', (event, value: unknown) => {
     });
   }
   settings = next;
-  setUpdateChannel(next.updateChannel);
   persistSettings();
   for (const contents of webContents.getAllWebContents()) {
     contents.setWebRTCIPHandlingPolicy(next.webRtcIpPolicy);
@@ -516,6 +518,25 @@ ipcMain.handle('sable-clear-web-caches', async (event) => {
 });
 
 ipcMain.handle('sable-data-dir', (event) => (isAppFrame(event.senderFrame) ? dataDir : null));
+
+ipcMain.handle('sable-system-time-format', (event) =>
+  isAppFrame(event.senderFrame) ? systemTimeFormat() : {}
+);
+
+function systemTimeFormatChanged(): void {
+  forgetSystemTimeFormat();
+  if (mainWindow && !mainWindow.isDestroyed())
+    mainWindow.webContents.send('sable-system-time-format-changed');
+}
+
+const WM_SETTINGCHANGE = 0x001a;
+let settingChangeTimer: ReturnType<typeof setTimeout> | undefined;
+
+// Windows sends a burst of these for one change in Settings.
+function settingChanged(): void {
+  clearTimeout(settingChangeTimer);
+  settingChangeTimer = setTimeout(systemTimeFormatChanged, 500);
+}
 
 ipcMain.handle('sable-gpu-video-status', (event) => {
   if (!isAppFrame(event.senderFrame)) return null;
@@ -637,6 +658,8 @@ function createWindow(): BrowserWindow {
   window.on('blur', () => {
     if (mainWindow === window) callShortcuts.setFocused(false);
   });
+  // lParam names the changed section only as a pointer, so every settings change rereads.
+  if (process.platform === 'win32') window.hookWindowMessage(WM_SETTINGCHANGE, settingChanged);
   window.on('closed', () => {
     if (mainWindow !== window) return;
     screenAudio.stop();
@@ -948,15 +971,22 @@ if (!app.requestSingleInstanceLock()) {
     showMainWindow();
   });
 
+  const beginQuit = () => {
+    if (quitting) return;
+    quitting = true;
+    callShortcuts.stop();
+    screenAudio.stop();
+    if (mainWindow && !mainWindow.isDestroyed()) rememberWindowState(mainWindow);
+    persistWindowState();
+    desktopTray.destroy();
+  };
+
+  // quitAndInstall closes the windows before `before-quit`, and the macOS close
+  // handler would otherwise hide the app instead of letting the update restart it.
+  if (process.platform === 'darwin') autoUpdater.on('before-quit-for-update', beginQuit);
+
   app.on('before-quit', (event) => {
-    if (!quitting) {
-      quitting = true;
-      callShortcuts.stop();
-      screenAudio.stop();
-      if (mainWindow && !mainWindow.isDestroyed()) rememberWindowState(mainWindow);
-      persistWindowState();
-      desktopTray.destroy();
-    }
+    beginQuit();
     flushWritesBeforeQuit(event, () => {
       app.quit();
     });
@@ -992,6 +1022,11 @@ if (!app.requestSingleInstanceLock()) {
       () => mainWindow
     );
     registerScreenShare();
+    if (process.platform === 'darwin')
+      systemPreferences.subscribeLocalNotification(
+        'NSCurrentLocaleDidChangeNotification',
+        systemTimeFormatChanged
+      );
     if (process.platform !== 'darwin') {
       const languages = spellCheckerLanguages(
         app.getPreferredSystemLanguages(),
@@ -1000,7 +1035,6 @@ if (!app.requestSingleInstanceLock()) {
       if (languages.length > 0) session.defaultSession.setSpellCheckerLanguages(languages);
     }
     registerUpdater(isAppFrame);
-    setUpdateChannel(settings.updateChannel);
     mainWindow = createWindow();
   });
 }

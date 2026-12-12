@@ -5,6 +5,9 @@ import CheckSquareIcon from 'phosphor-svelte/lib/CheckSquareIcon';
 import CodeIcon from 'phosphor-svelte/lib/CodeIcon';
 import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 import DownloadIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
+import FileArrowDownIcon from 'phosphor-svelte/lib/FileArrowDownIcon';
+import GlobeIcon from 'phosphor-svelte/lib/GlobeIcon';
+import ImageIcon from 'phosphor-svelte/lib/ImageIcon';
 import FavoriteIcon from 'phosphor-svelte/lib/HeartIcon';
 import ForwardIcon from 'phosphor-svelte/lib/ShareFatIcon';
 import GavelIcon from 'phosphor-svelte/lib/GavelIcon';
@@ -16,14 +19,16 @@ import EditIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
 import EyeIcon from 'phosphor-svelte/lib/EyeIcon';
 import EmojiIcon from 'phosphor-svelte/lib/SmileyIcon';
+import EraserIcon from 'phosphor-svelte/lib/EraserIcon';
 import MarkUnreadIcon from 'phosphor-svelte/lib/CircleDashedIcon';
 import LinkIcon from 'phosphor-svelte/lib/LinkIcon';
+import LinkSimpleIcon from 'phosphor-svelte/lib/LinkSimpleIcon';
 import LinkBreakIcon from 'phosphor-svelte/lib/LinkBreakIcon';
 import ReceiptIcon from 'phosphor-svelte/lib/EyeIcon';
 import ReplyIcon from 'phosphor-svelte/lib/ArrowBendUpLeftIcon';
 import ShareIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 import StealIcon from 'phosphor-svelte/lib/StickerIcon';
-import ThreadIcon from 'phosphor-svelte/lib/ChatCircleDotsIcon';
+import ThreadIcon from 'phosphor-svelte/lib/ScribbleLoopIcon';
 import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 import UserSwitchIcon from 'phosphor-svelte/lib/UserSwitchIcon';
 
@@ -41,11 +46,13 @@ export type MessageActions = {
   onEdit?: () => void;
   onReproxy?: () => void;
   onDelete?: () => void;
+  deleteLabel?: string;
   onCancelSend?: () => void;
   onCopyText?: () => void;
   copyTextLabel?: string;
   onCopyLink?: () => void;
   onCopyMatrixLink?: () => void;
+  linkDestination?: string;
   onCopyHref?: () => void;
   onShareHref?: () => void;
   onPin?: () => void;
@@ -64,6 +71,7 @@ export type MessageActions = {
   onViewSource?: () => void;
   onViewRedacted?: () => void;
   redactedRevealed?: boolean;
+  onRemoveRedactionReason?: () => void;
   pinned?: boolean;
   bookmarked?: boolean;
 };
@@ -71,7 +79,7 @@ export type MessageActions = {
 export type MessageMenuRow = {
   key: string;
   label: string;
-  icon: Component<{ class?: string }>;
+  icon: Component<{ class?: string; weight?: 'regular' | 'bold' }>;
   mirrored?: boolean;
   run: () => void;
   destructive?: boolean;
@@ -121,7 +129,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
     rows.push({
       key: 'href',
       label: 'timeline.copyLink',
-      icon: LinkIcon,
+      icon: LinkSimpleIcon,
       run: actions.onCopyHref,
     });
   }
@@ -144,8 +152,8 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
   if (actions.onCopyLink) {
     rows.push({
       key: 'link',
-      label: 'timeline.copyMessageLink',
-      icon: LinkIcon,
+      label: 'timeline.copyExternalLink',
+      icon: GlobeIcon,
       run: actions.onCopyLink,
     });
   }
@@ -194,7 +202,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
     rows.push({
       key: 'save-to-photos',
       label: 'viewer.saveToPhotos',
-      icon: DownloadIcon,
+      icon: ImageIcon,
       run: actions.onSaveToPhotos,
     });
   }
@@ -218,7 +226,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
     rows.push({
       key: 'download-emotes',
       label: actions.stealCount === 1 ? 'emotes.downloadOne' : 'emotes.downloadMany',
-      icon: DownloadIcon,
+      icon: FileArrowDownIcon,
       run: actions.onDownloadEmotes,
     });
   }
@@ -280,6 +288,14 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
       run: actions.onViewRedacted,
     });
   }
+  if (actions.onRemoveRedactionReason) {
+    rows.push({
+      key: 'remove-redaction-reason',
+      label: 'timeline.removeDeletionReason',
+      icon: EraserIcon,
+      run: actions.onRemoveRedactionReason,
+    });
+  }
   if (actions.onReport) {
     rows.push({
       key: 'report',
@@ -311,7 +327,7 @@ export function messageMenuRows(actions: MessageActions): MessageMenuRow[] {
   if (actions.onDelete) {
     rows.push({
       key: 'delete',
-      label: 'timeline.deleteMessage',
+      label: actions.deleteLabel ?? 'timeline.deleteMessage',
       icon: TrashIcon,
       run: actions.onDelete,
       destructive: true,

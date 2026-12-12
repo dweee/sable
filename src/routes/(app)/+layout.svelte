@@ -24,7 +24,12 @@
   import { OpenRoomSearch, provideOpenRoomSearch } from '#lib/features/room/room-panels.svelte.js';
   import { PersonaStore, providePersonaStore } from '#lib/personas/personas.svelte.js';
   import { Bookmarks, provideBookmarks } from '#lib/rooms/bookmarks.svelte.js';
+  import {
+    provideThreadSidebar,
+    ThreadSidebar,
+  } from '#lib/features/sidebar/thread-sidebar.svelte.js';
   import { provideRecentReactions, RecentReactions } from '#lib/emoji/recents.svelte.js';
+  import { JoinRequests, provideJoinRequests } from '#lib/rooms/join-requests.svelte.js';
   import { provideStickerHistory, StickerHistory } from '#lib/emoji/sticker-history.svelte.js';
   import { EventItems, provideEventItems } from '#lib/features/room/messages/event-items.svelte.js';
   import {
@@ -59,7 +64,6 @@
   import { rememberAfterLogin } from '#lib/auth/after-login.js';
   import { hasPendingSetup } from '#lib/features/auth/setup/setup-record.js';
   import { readText } from '#lib/platform/local-json.js';
-  import { watchScheduledQueue } from '#lib/features/composer/scheduled-sender.js';
   import { watchSearchPeers } from '#lib/search/search-peer.js';
   import { runtimeConfig } from '#lib/config/runtime-config.js';
   import {
@@ -96,7 +100,6 @@
   import { selectSettingsAccount } from '#lib/settings/account-settings.js';
   import {
     draftsDocumentFor,
-    scheduledDocumentFor,
     settingsDocument,
     workspaceDocument,
   } from '#lib/settings/sync-documents.js';
@@ -165,7 +168,8 @@
   import { unreadRoomAtOffset, unreadRoomsByPriority } from '#lib/ui/shortcuts/room-jump.js';
   import { markRoomsRead } from '#lib/features/sidebar/nav-rooms.js';
   import { hasUnread } from '#lib/rooms/unread.js';
-  import { roomAtOffset } from '#lib/features/sidebar/visible-rooms.svelte.js';
+  import { switchSpace } from '#lib/features/sidebar/rail-destinations.js';
+  import { roomAtOffset, visibleRoomSection } from '#lib/features/sidebar/visible-rooms.svelte.js';
   import { playSound, type NotificationSound } from '#lib/features/notifications/sound.js';
   import MediaViewerHost from '#lib/ui/media/MediaViewerHost.svelte';
   import ZooAlertControls from '#lib/features/sidebar/ZooAlertControls.svelte';
@@ -184,6 +188,8 @@
   onDestroy(() => stopSearchPeers?.());
   const roomList = new RoomList(core);
   provideRoomList(roomList);
+  const threadSidebar = new ThreadSidebar(core);
+  provideThreadSidebar(threadSidebar);
   $effect(() => {
     roomList.setOptions(roomListOptions());
   });
@@ -195,6 +201,7 @@
   const bookmarks = new Bookmarks(core.rpc.account);
   provideBookmarks(bookmarks);
   provideRecentReactions(new RecentReactions(core));
+  provideJoinRequests(new JoinRequests(core, roomList));
   const stickerHistory = new StickerHistory(core);
   provideStickerHistory(stickerHistory);
   provideEventItems(new EventItems(core.rpc.timeline, () => core.session?.user_id ?? null));
@@ -214,6 +221,9 @@
     if (!callSession.active) return;
     setKeepScreenOn(true);
     return () => setKeepScreenOn(false);
+  });
+  $effect(() => {
+    void callSession.setPictureInPicture(callSession.pictureInPicture);
   });
   $effect(() => {
     const inputMode = preferences.callInputMode;
@@ -254,7 +264,7 @@
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
     void goto(roomSectionPath(roomList.rooms, roomId));
     await systemCalls.answer(uuid, callId, roomId, () =>
-      callSession.join(roomId, {
+      callSession.switchTo(roomId, {
         microphone: !preferences.callMicrophoneMuted,
         camera: hasVideo,
       })
@@ -326,7 +336,7 @@
 
   async function acceptIncoming(call: IncomingCall): Promise<void> {
     incomingCalls.accept(call);
-    void callSession.join(call.roomId, {
+    void callSession.switchTo(call.roomId, {
       microphone: !preferences.callMicrophoneMuted,
       camera: call.hasVideo,
     });
@@ -346,7 +356,7 @@
     await roomList.whenListed(roomId, NOTIFIED_ROOM_WAIT_MS);
     const invite = roomList.rooms.find((room) => room.room_id === roomId);
     if (invite?.state !== 'invited') return;
-    const answers = new InviteActions(core);
+    const answers = new InviteActions(core, roomList);
     if (outcome === 'accept') await answers.accept(invite);
     else answers.decline(invite);
   }
@@ -374,7 +384,10 @@
     }
     // eslint-disable-next-line svelte/no-navigation-without-resolve -- roomSectionPath() resolves the route itself
     void goto(roomSectionPath(roomList.rooms, roomId));
-    void callSession.join(roomId, { microphone: !preferences.callMicrophoneMuted, camera: false });
+    void callSession.switchTo(roomId, {
+      microphone: !preferences.callMicrophoneMuted,
+      camera: false,
+    });
   }
   const appLayout = new AppLayout();
   onNavigate((navigation) => tabTransition(navigation, !appLayout.current));
@@ -408,7 +421,6 @@
     settingsDocument,
     workspaceDocument(spaceSidebar, stickerHistory),
     draftsDocumentFor(core.session?.account_id ?? ''),
-    scheduledDocumentFor(core.session?.account_id ?? ''),
   ]);
 
   $effect(() => {
@@ -449,6 +461,10 @@
   $effect(() => {
     void setUnreadBadge(roomList.appBadge);
   });
+
+  function reapplyBadge(): void {
+    if (document.visibilityState === 'visible') void setUnreadBadge(roomList.appBadge);
+  }
 
   let answeredCallRoom = $state<string | null>(null);
 
@@ -561,6 +577,7 @@
       privateReceipts: readReceiptIsPrivate(),
       quietWhenActiveElsewhere,
       inAppBanners: preferences.inAppBanners,
+      syncOnPush: preferences.syncOnPush,
     }).catch((error: unknown) => {
       console.debug('[sable notifications] native content policy not applied', error);
     });
@@ -728,6 +745,11 @@
     }
   });
 
+  $effect(() => {
+    if (core.status !== 'ready' || !preferences.systemNotifications) return;
+    return onPermissionGranted(() => void retryNativePushNow());
+  });
+
   onMount(() => {
     let disposed = false;
     let stop: (() => void) | undefined;
@@ -891,12 +913,6 @@
   });
 
   $effect(() => {
-    void core.accountRevision;
-    if (core.status !== 'ready') return;
-    return watchScheduledQueue(core);
-  });
-
-  $effect(() => {
     const stop = watchSharedContent(shareInbox);
     if (!('serviceWorker' in navigator)) return stop;
 
@@ -989,6 +1005,7 @@
       dismissedInvites.start(core);
       presenceSharing.start(core);
       presenceOverride.start(core);
+      threadSidebar.start();
       dmSpaces.start(core);
       spaceNotifications.start(core);
       mediaPreviewSettings.start(core);
@@ -1003,6 +1020,7 @@
       dismissedInvites.stop();
       presenceSharing.stop();
       presenceOverride.stop();
+      threadSidebar.stop();
       dmSpaces.stop();
       spaceNotifications.stop();
       mediaPreviewSettings.stop();
@@ -1012,14 +1030,14 @@
   });
 
   $effect(() => {
-    if (roomList.settled) spaceNotifications.apply(roomList);
+    if (roomList.ready) spaceNotifications.apply(roomList);
   });
 
   const LEFT_CONVERSATIONS_SETTLE_MS = 2_000;
 
   $effect(() => {
     void roomList.rooms;
-    if (!roomList.settled) return;
+    if (!roomList.ready) return;
     const timer = setTimeout(() => {
       forgetLeftNativeConversations().catch((error: unknown) => {
         console.debug('[sable notifications] left conversations not forgotten', error);
@@ -1035,7 +1053,7 @@
 
   $effect(() => {
     const accountId = core.session?.account_id;
-    if (core.status !== 'ready' || !accountId || !roomList.settled) return;
+    if (core.status !== 'ready' || !accountId || !roomList.ready) return;
     const room = roomList.byId(openRoomId);
     if (room?.state === 'joined' && room.room_kind !== 'space' && !room.is_tombstoned) {
       const section = page.url.pathname.startsWith('/home/')
@@ -1076,7 +1094,7 @@
   }
 
   $effect(() => {
-    if (core.status !== 'ready' || !roomList.settled) return;
+    if (core.status !== 'ready' || !roomList.ready) return;
     notifications.retireRead(roomList.rooms, roomList.notificationsFor);
   });
 
@@ -1138,26 +1156,21 @@
     };
   });
 
-  trackRouteFocus();
+  const gotoWithComposerFocus = trackRouteFocus();
 
-  function activeRoomSection(): string | null {
-    const home = resolve('/(app)/home');
-    if (page.url.pathname === home || page.url.pathname.startsWith(`${home}/`)) {
-      return HOME_SECTION;
-    }
-    return findRoomByPathId(roomList.rooms, page.params.spaceId)?.room_id ?? null;
-  }
-
-  function jumpToRoom(roomId: string): void {
+  function jumpToRoom(roomId: string, focusComposer = false): void {
     const path = restoredRoomPath(
       roomList.rooms,
       roomId,
-      activeRoomSection(),
+      visibleRoomSection(),
       preferences.showHome,
       (spaceId) => roomList.section(spaceId)?.descendants ?? []
     );
-    // eslint-disable-next-line svelte/no-navigation-without-resolve -- restoredRoomPath() resolves the route itself
-    void goto(path);
+    if (focusComposer) void gotoWithComposerFocus(path);
+    else {
+      // eslint-disable-next-line svelte/no-navigation-without-resolve -- restoredRoomPath() resolves the route itself
+      void goto(path);
+    }
   }
 
   $effect(() => {
@@ -1232,11 +1245,17 @@
         },
         'navigation.previousRoom': () => {
           const target = roomAtOffset(openRoomId, -1);
-          if (target) jumpToRoom(target);
+          if (target) jumpToRoom(target, true);
         },
         'navigation.nextRoom': () => {
           const target = roomAtOffset(openRoomId, 1);
-          if (target) jumpToRoom(target);
+          if (target) jumpToRoom(target, true);
+        },
+        'navigation.previousSpace': () => {
+          switchSpace(-1);
+        },
+        'navigation.nextSpace': () => {
+          switchSpace(1);
         },
         'room.markRead': () => {
           const room = roomList.byId(openRoomId);
@@ -1249,13 +1268,13 @@
           if (openRoomId) backToRoomList();
         },
         'navigation.nextUnread': () => {
-          const unread = unreadRoomsByPriority(roomList.rooms, openRoomId, roomList.unreadFor);
+          const unread = unreadRoomsByPriority(roomList.rooms, openRoomId, roomList.badgeUnreadFor);
           const target = unread[0];
           if (!target) return;
           jumpToRoom(target.room_id);
         },
         'navigation.cycleNextUnread': () => {
-          const target = unreadRoomAtOffset(roomList.rooms, openRoomId, 1, roomList.unreadFor);
+          const target = unreadRoomAtOffset(roomList.rooms, openRoomId, 1, roomList.badgeUnreadFor);
           if (target) jumpToRoom(target.room_id);
         },
         'navigation.focusComposer': () => {
@@ -1277,16 +1296,66 @@
           cycleRegion(-1);
         },
         'navigation.cyclePreviousUnread': () => {
-          const target = unreadRoomAtOffset(roomList.rooms, openRoomId, -1, roomList.unreadFor);
+          const target = unreadRoomAtOffset(
+            roomList.rooms,
+            openRoomId,
+            -1,
+            roomList.badgeUnreadFor
+          );
           if (target) jumpToRoom(target.room_id);
         },
       },
       (shortcut) => shortcut.category !== 'call' || callSession.active
     );
   });
+
+  /* "Always pay the one" is a reference to mtg, "We do what we must because we can" is a reference to portal, "Never show fear no matter the odds" & "It's time to change the world! are references to Deadlock, the rest should be mostly obvious, please note reference additions here */
+  const phrases = [
+    '(=^・ω・^=)',
+    '90% bug free!',
+    ':3',
+    ':longfire:',
+    '@Erwan please fix!',
+    'Actually spec compliant.',
+    'Alba gu bràth!',
+    'All eyes on Congo!',
+    'Always pay the one.',
+    'At least 83% stable.',
+    'Behold, sable!',
+    'Black lives matter!',
+    'Cofiwch Dryweryn',
+    "Erwan's probably fixed it.",
+    'Free Palestine!',
+    'Is presence fixed yet?',
+    "It's always state resets.",
+    "It's time to change the world!",
+    'May contain nuts!',
+    'NP is not in P!',
+    'Never show fear, no matter the odds!',
+    "NixOS doesn't fix this",
+    "Oh no! Our Sable! It's broken!",
+    'OwO',
+    'Plural Liberation!',
+    'Reticulating splines.',
+    'Rocket science degree not required.',
+    'Slava Ukraini!',
+    'Something unapawlegeticly furry.',
+    'Tiocfaidh ár lá!',
+    'Trans rights are human rights!',
+    'Unable to decrypt splash text.',
+    'UwU',
+    'Viva Cuba libre!',
+    'We can send invites!',
+    'We do what we must because we can.',
+    "We're not just a JSON debugger.",
+    'Welcome to mtarix™',
+    "You wouldn't download a ram stick.",
+  ];
+
+  const splashPhrase = phrases[Math.floor(Math.random() * phrases.length)];
 </script>
 
-<svelte:document onclick={onClick} onauxclick={onClick} />
+<svelte:document onclick={onClick} onauxclick={onClick} onvisibilitychange={reapplyBadge} />
 
 {#if core.status === 'ready'}
   {#key core.accountRevision}
@@ -1346,9 +1415,21 @@
         />
       {/await}
     {/if}
+    {#if callSession.pendingSwitch && callSession.roomId !== null}
+      {#await import('#lib/features/call/CallSwitchDialog.svelte') then { default: CallSwitchDialog }}
+        <CallSwitchDialog
+          roomName={roomList.byId(callSession.roomId)?.name ?? callSession.roomId}
+          onConfirm={(always) => void callSession.confirmSwitch(always)}
+          onCancel={() => {
+            callSession.pendingSwitch = null;
+          }}
+        />
+      {/await}
+    {/if}
     {#if callSession.choosingScreenAudio}
       {#await import('#lib/features/call/ScreenShareAudioDialog.svelte') then { default: ScreenShareAudioDialog }}
         <ScreenShareAudioDialog
+          device={callSession.sharesDeviceAudio}
           onShare={(choice) => void callSession.shareScreenWith(choice)}
           onCancel={() => {
             callSession.choosingScreenAudio = false;
@@ -1396,6 +1477,9 @@
           ? i18n.t('app.pettingAnimal', { animal: loadingAnimal })
           : i18n.t('common.startingSable')}
       </h1>
+      <small aria-hidden="true" id="app-splash-text">
+        {splashPhrase}
+      </small>
       {#if core.slowStart}
         <p>{i18n.t('app.startSlow')}</p>
         <Button onclick={() => void core.retryStart()}>{i18n.t('common.tryAgain')}</Button>

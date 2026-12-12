@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use matrix_sdk::EncryptionState;
+use matrix_sdk::RoomMemberships;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
 use matrix_sdk::latest_events::{LatestEventValue, LocalLatestEventValue, RemoteLatestEventValue};
 use matrix_sdk::room::{Room, RoomMember};
@@ -16,14 +17,14 @@ use matrix_sdk::ruma::events::{
     SyncMessageLikeEvent,
 };
 use matrix_sdk::ruma::push::Ruleset;
-use matrix_sdk::ruma::{EventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId};
+use matrix_sdk::ruma::{EventId, OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UserId};
 use matrix_sdk_ui::{eyeball_im, room_list_service::RoomListItem};
 
 use crate::api::rooms::RoomKind;
 use crate::protocol::{
-    BridgeView, LatestEventKind, LatestEventView, NotificationModeView, NotificationSettingsView,
-    PredecessorRoomView, RoomJoinRuleView, RoomListItemView, RoomTag, RoomUnreadView,
-    SpaceChildEdge,
+    BridgeView, GroupMemberView, LatestEventKind, LatestEventView, MediaPreviewsView,
+    NotificationModeView, NotificationSettingsView, PredecessorRoomView, PreviewEmote,
+    RoomJoinRuleView, RoomListItemView, RoomTag, RoomUnreadView, SpaceChildEdge,
 };
 
 use super::diff::diff_values;
@@ -51,12 +52,16 @@ pub struct RoomInfo {
     pub children: Vec<SpaceChildEdge>,
     /// The last read of `children` failed, so they are the previous ones.
     pub children_stale: bool,
+    pub can_manage_children: bool,
     pub tags: Vec<RoomTag>,
     pub(crate) voice_roster: Option<crate::calls::VoiceRoomRoster>,
     pub avatar_override: Option<String>,
+    /// Read once per row, then by `refresh_media_previews` when the room's account data changes.
+    pub media_previews: Option<MediaPreviewsView>,
     /// Read once per row, as a bridge sets it when it creates the room.
     pub bridge: Option<BridgeView>,
     pub latest_sender: Option<LatestSender>,
+    pub group_members: Vec<GroupMemberView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +143,9 @@ pub fn room_list_item<S: BuildHasher>(
         supports_restricted: info.is_some_and(|i| i.supports_restricted),
         supports_knock_restricted: info.is_some_and(|i| i.supports_knock_restricted),
         space_children: info.map(|i| i.children.clone()).unwrap_or_default(),
+        can_manage_children: info.is_some_and(|i| i.can_manage_children),
         bridge: info.and_then(|i| i.bridge.clone()),
+        media_previews: info.and_then(|i| i.media_previews),
         unread,
         notifying,
         highlight,
@@ -148,6 +155,9 @@ pub fn room_list_item<S: BuildHasher>(
         latest_event,
         display_name: String::new(),
         display_avatar_url: None,
+        group_members: info
+            .map(|info| info.group_members.clone())
+            .unwrap_or_default(),
     };
     nicknames.apply_room(&mut view, info.is_some_and(|info| info.explicit_name));
     apply_avatar_override(&mut view, info);
@@ -305,6 +315,7 @@ async fn latest_sender(room: &Room) -> Option<LatestSender> {
 struct Preview {
     kind: LatestEventKind,
     body: String,
+    emotes: Vec<PreviewEmote>,
 }
 
 impl Preview {
@@ -312,6 +323,7 @@ impl Preview {
         Self {
             kind: LatestEventKind::Text,
             body: body.to_owned(),
+            emotes: Vec::new(),
         }
     }
 
@@ -319,6 +331,7 @@ impl Preview {
         Self {
             kind,
             body: body.unwrap_or_default().to_owned(),
+            emotes: Vec::new(),
         }
     }
 }
@@ -337,8 +350,38 @@ fn message_preview(msgtype: &MessageType, content: Option<&serde_json::Value>) -
         ),
         MessageType::File(file) => Preview::labelled(LatestEventKind::File, file.caption()),
         MessageType::Location(_) => Preview::labelled(LatestEventKind::Location, None),
-        other => Preview::text(&authored_body(other.body(), content)),
+        other => {
+            let (body, emotes) = content
+                .and_then(crate::notifications::push_preview_parts)
+                .map_or_else(
+                    || (authored_body(other.body(), content), Vec::new()),
+                    |(text, emotes)| {
+                        let body = authored_body(&text, None);
+                        let emotes = shown_emotes(&text, &body, emotes);
+                        (body, emotes)
+                    },
+                );
+            Preview {
+                emotes,
+                ..Preview::text(&body)
+            }
+        }
     }
+}
+
+/// Moves `emotes` from `text` into `shown`, the end of it that `authored_body` keeps.
+fn shown_emotes(text: &str, shown: &str, emotes: Vec<PreviewEmote>) -> Vec<PreviewEmote> {
+    let Some(cut) = text.strip_suffix(shown) else {
+        return Vec::new();
+    };
+    let cut = u32::try_from(cut.encode_utf16().count()).unwrap_or(u32::MAX);
+    emotes
+        .into_iter()
+        .filter_map(|mut emote| {
+            emote.offset = emote.offset.checked_sub(cut)?;
+            Some(emote)
+        })
+        .collect()
 }
 
 /// Cached, so this costs one deserialization and no request.
@@ -351,6 +394,7 @@ pub(super) fn latest_event(item: &RoomListItem) -> Option<LatestEventView> {
             sender_label: None,
             kind: preview.kind,
             body: preview.body,
+            emotes: preview.emotes,
             timestamp,
             sending,
             event_id,
@@ -487,6 +531,20 @@ pub(crate) async fn enrich_rooms<'a, S: BuildHasher>(
     }
 }
 
+pub(crate) async fn refresh_media_previews<'a, S: BuildHasher>(
+    rooms: impl IntoIterator<Item = &'a RoomListItem>,
+    room_cache: &mut HashMap<OwnedRoomId, RoomInfo, S>,
+) {
+    for room in rooms {
+        if let (Some(info), Ok(level)) = (
+            room_cache.get_mut(room.room_id()),
+            crate::account_documents::room_media_previews(room).await,
+        ) {
+            info.media_previews = level;
+        }
+    }
+}
+
 pub(crate) fn latest_items(diffs: &[eyeball_im::VectorDiff<RoomListItem>]) -> Vec<&RoomListItem> {
     let mut latest: HashMap<&RoomId, &RoomListItem> = HashMap::new();
     for item in diffs.iter().flat_map(diff_values) {
@@ -582,6 +640,8 @@ async fn room_info(room: &Room, previous: Option<&RoomInfo>) -> RoomInfo {
 
     let ((children, children_stale), is_direct) =
         futures_util::future::join(children, is_direct(room)).await;
+    let can_manage_children =
+        room_kind == Some(RoomKind::Space) && can_manage_children(room, previous).await;
     let (supports_knock, supports_restricted, supports_knock_restricted) =
         crate::rooms::join_rule_support(room);
     let direct_name = if room.name().is_none() {
@@ -604,6 +664,13 @@ async fn room_info(room: &Room, previous: Option<&RoomInfo>) -> RoomInfo {
         _ => room_avatar_url(room).await,
     };
 
+    let latest_sender = latest_sender(room).await;
+    let group_members = if is_direct && avatar_url.is_none() {
+        group_members(room, latest_sender.as_ref()).await
+    } else {
+        Vec::new()
+    };
+
     RoomInfo {
         room_kind,
         is_direct,
@@ -618,6 +685,7 @@ async fn room_info(room: &Room, previous: Option<&RoomInfo>) -> RoomInfo {
         explicit_name: room.name().is_some(),
         children,
         children_stale,
+        can_manage_children,
         tags: room_tags(room),
         bridge: match previous {
             Some(previous) => previous.bridge.clone(),
@@ -629,8 +697,78 @@ async fn room_info(room: &Room, previous: Option<&RoomInfo>) -> RoomInfo {
             None
         },
         avatar_override,
-        latest_sender: latest_sender(room).await,
+        media_previews: match previous {
+            Some(previous) => previous.media_previews,
+            None => crate::account_documents::room_media_previews(room)
+                .await
+                .unwrap_or_default(),
+        },
+        latest_sender,
+        group_members,
     }
+}
+
+async fn can_manage_children(room: &Room, previous: Option<&RoomInfo>) -> bool {
+    let levels = match room.power_levels().await {
+        Ok(levels) => levels,
+        Err(matrix_sdk_base::Error::InsufficientData) => room.power_levels_or_default().await,
+        Err(_) => return previous.is_some_and(|info| info.can_manage_children),
+    };
+    levels.user_can_send_state(room.own_user_id(), StateEventType::SpaceChild)
+}
+
+const GROUP_MEMBERS: usize = 3;
+
+/// Heroes arrive with the sync, but a server leaves them out of a named room, so a room
+/// without them reads the members the store already holds. Nothing is fetched.
+async fn group_members(room: &Room, latest: Option<&LatestSender>) -> Vec<GroupMemberView> {
+    let service = room.service_members().unwrap_or_default();
+    let others = |user_id: &UserId| user_id != room.own_user_id() && !service.contains(user_id);
+    let mut people: Vec<_> = room
+        .heroes()
+        .await
+        .into_iter()
+        .filter(|hero| others(&hero.user_id))
+        .map(|hero| GroupMemberView {
+            user_id: hero.user_id,
+            name: hero.display_name,
+            avatar_url: hero.avatar_url.map(|url| url.to_string()),
+        })
+        .collect();
+    if people.len() < 2 {
+        people = room
+            .members_no_sync(RoomMemberships::JOIN)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|member| others(member.user_id()))
+            .map(|member| GroupMemberView {
+                user_id: member.user_id().to_owned(),
+                name: member.display_name().map(ToOwned::to_owned),
+                avatar_url: member.avatar_url().map(ToString::to_string),
+            })
+            .collect();
+    }
+    pick_group_members(people, latest.map(|latest| &*latest.user_id))
+}
+
+/// Up to three people, whoever spoke last first; one person alone is not a group.
+fn pick_group_members(
+    mut people: Vec<GroupMemberView>,
+    latest: Option<&UserId>,
+) -> Vec<GroupMemberView> {
+    if people.len() < 2 {
+        return Vec::new();
+    }
+    if let Some(position) = people
+        .iter()
+        .position(|person| Some(&*person.user_id) == latest)
+    {
+        let latest = people.remove(position);
+        people.insert(0, latest);
+    }
+    people.truncate(GROUP_MEMBERS);
+    people
 }
 
 /// The in-memory inputs of `room_avatar_url`, which reads the store.
@@ -771,6 +909,64 @@ fn topic_html(content: &PossiblyRedactedRoomTopicEventContent) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person(name: &str) -> GroupMemberView {
+        GroupMemberView {
+            user_id: OwnedUserId::try_from(format!("@{name}:example.org")).unwrap(),
+            name: Some(name.to_owned()),
+            avatar_url: None,
+        }
+    }
+
+    #[test]
+    fn a_group_shows_three_people_with_the_latest_sender_first() {
+        let people = ["alice", "bob", "carol", "dave"].map(person).to_vec();
+        let latest = people[2].user_id.clone();
+        let names: Vec<_> = pick_group_members(people, Some(&latest))
+            .into_iter()
+            .filter_map(|member| member.name)
+            .collect();
+        assert_eq!(names, ["carol", "alice", "bob"]);
+    }
+
+    #[tokio::test]
+    async fn a_named_room_without_heroes_takes_its_people_from_the_stored_members() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk_test::JoinedRoomBuilder;
+        use serde_json::json;
+
+        let member = |user: &str, name: &str| {
+            ruma::serde::Raw::new(&json!({
+                "type": "m.room.member", "state_key": user, "sender": user,
+                "event_id": format!("$member{name}"), "origin_server_ts": 1,
+                "content": {"membership": "join", "displayname": name},
+            }))
+            .unwrap()
+            .cast_unchecked()
+        };
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = matrix_sdk::ruma::room_id!("!trip:example.org");
+        let own = client.user_id().unwrap().to_string();
+        let room = JoinedRoomBuilder::new(room_id)
+            .add_state_event(member(&own, "Me"))
+            .add_state_event(member("@alice:example.org", "Alice"))
+            .add_state_event(member("@bob:example.org", "Bob"));
+        server.sync_room(&client, room).await;
+
+        let mut names: Vec<_> = group_members(&client.get_room(room_id).unwrap(), None)
+            .await
+            .into_iter()
+            .filter_map(|member| member.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Alice", "Bob"]);
+    }
+
+    #[test]
+    fn one_other_person_is_not_a_group() {
+        assert_eq!(pick_group_members(vec![person("alice")], None), []);
+    }
 
     use crate::protocol::{NotificationModeView, NotificationSettingsView};
 
@@ -914,6 +1110,87 @@ mod tests {
     }
 
     #[test]
+    fn a_rich_text_preview_shows_emotes_by_their_alt_text() {
+        let content = serde_json::json!({
+            "msgtype": "m.text",
+            "body": "Eve: hi :love:",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<strong data-mx-profile-fallback>Eve: </strong>hi <img data-mx-emoticon src=\"mxc://example.org/love\" alt=\"love\">",
+            "com.beeper.per_message_profile": {"displayname": "Eve", "has_fallback": true}
+        });
+        let message: RoomMessageEventContent = serde_json::from_value(content.clone()).unwrap();
+        let preview = message_preview(&message.msgtype, Some(&content));
+        assert_eq!(preview.body, "hi love");
+        assert_eq!(
+            preview.emotes,
+            [PreviewEmote {
+                alt: "love".to_owned(),
+                source: "mxc://example.org/love".to_owned(),
+                offset: 3,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_plain_reply_fallback_left_in_the_text_moves_the_emotes_with_it() {
+        let content = serde_json::json!({
+            "msgtype": "m.text",
+            "body": "> <@a:x> q\n\nhi :tf:",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "&gt; &lt;@a:x&gt; q<br>hi <img data-mx-emoticon src=\"mxc://x/tf\" alt=\"tf\">"
+        });
+        let message: RoomMessageEventContent = serde_json::from_value(content.clone()).unwrap();
+        let preview = message_preview(&message.msgtype, Some(&content));
+        assert_eq!(preview.body, "hi tf");
+        assert_eq!(
+            preview.emotes,
+            [PreviewEmote {
+                alt: "tf".to_owned(),
+                source: "mxc://x/tf".to_owned(),
+                offset: 3,
+            }]
+        );
+    }
+
+    #[test]
+    fn emotes_move_only_into_an_end_of_their_text() {
+        let tf = |offset| PreviewEmote {
+            alt: "tf".to_owned(),
+            source: "mxc://x/tf".to_owned(),
+            offset,
+        };
+        assert_eq!(shown_emotes("é tf tf", "tf", vec![tf(2), tf(5)]), [tf(0)]);
+        assert_eq!(shown_emotes("tf here", "here tf", vec![tf(0)]), []);
+    }
+
+    #[test]
+    fn a_rich_text_preview_keeps_its_custom_emotes() {
+        let content = serde_json::json!({
+            "msgtype": "m.text",
+            "body": "hi :blob:",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "hi <img data-mx-emoticon src=\"mxc://example.org/blob\" alt=\":blob:\">"
+        });
+        let message: RoomMessageEventContent = serde_json::from_value(content.clone()).unwrap();
+        let preview = message_preview(&message.msgtype, Some(&content));
+        assert_eq!(preview.body, "hi :blob:");
+        assert_eq!(
+            preview.emotes,
+            [PreviewEmote {
+                alt: ":blob:".to_owned(),
+                source: "mxc://example.org/blob".to_owned(),
+                offset: 3,
+            }]
+        );
+
+        let forwarded = forwarded_room_preview(&serde_json::json!({
+            "org.matrix.msc4553.forwarded": { "content": content },
+        }))
+        .expect("a forwarded preview");
+        assert_eq!(forwarded.emotes, preview.emotes);
+    }
+
+    #[test]
     fn a_latest_sender_is_applied_only_to_the_event_it_sent() {
         let event = |sender: Option<&str>| LatestEventView {
             sender: sender.map(|id| OwnedUserId::try_from(id).unwrap()),
@@ -921,6 +1198,7 @@ mod tests {
             sender_label: None,
             kind: LatestEventKind::Text,
             body: String::new(),
+            emotes: Vec::new(),
             timestamp: None,
             sending: false,
             event_id: None,

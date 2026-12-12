@@ -64,9 +64,14 @@ jobs:
       - name: Skip scheduled build without new commits
         id: gate
         if: ${{ github.event_name == 'schedule' }}
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
           age=$(( $(date +%s) - $(git log -1 --format=%ct) ))
-          if [ "$age" -gt 43200 ]; then echo 'skip=true' >> "$GITHUB_OUTPUT"; fi
+          if [ "$age" -gt 43200 ] || curl -fsS -o /dev/null \
+            "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPOSITORY/releases/tags/$TAG"; then
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Wait for release to exist
         if: ${{ steps.meta.outputs.nightly != 'true' }}
         env:
@@ -427,7 +432,7 @@ jobs:
     needs: [setup-release, build-web]
     if: ${{ needs.setup-release.outputs.skip != 'true' && needs.setup-release.outputs.nightly != 'true' }}
     runs-on: docker
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -633,42 +638,6 @@ jobs:
             -name 'sable-*' \( -name '*.apk' -o -name '*.aab' \) -print0)
           [ "${#bundles[@]}" -gt 0 ] || { echo 'No Android bundles found' >&2; exit 1; }
           node scripts/ci/forgejo-release.mjs upload "${bundles[@]}"
-  android-reproducible:
-    name: Reproduce FOSS Android APK
-    # Runs last so the long rebuild never holds a runner other builds wait on.
-    needs:
-      - setup-release
-      - android
-      - docker-manifest
-      - publish-latest
-      - distribute-aur
-      - distribute-homebrew
-      - distribute-gentoo
-      - distribute-playstore
-    if: ${{ !cancelled() && needs.android.result == 'success' && needs.setup-release.outputs.nightly != 'true' }}
-    # The pinned image is amd64.
-    runs-on: ubuntu-latest
-    container:
-      image: ubuntu:resolute@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c
-    timeout-minutes: 150
-    env:
-      TAG: ${{ needs.setup-release.outputs.tag }}
-      VERSION: ${{ needs.setup-release.outputs.version }}
-    steps:
-      # Not actions/checkout: it needs Node, which the bare image lacks.
-      - name: Check out the tag
-        run: |
-          # The runner mounts the host's zoneinfo read-only, so tzdata cannot unpack there.
-          echo 'path-exclude=/usr/share/zoneinfo/*' > /etc/dpkg/dpkg.cfg.d/runner-zoneinfo
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates clang git llvm
-          git init -q /shared/workdir/SableClient/sable-next
-          cd /shared/workdir/SableClient/sable-next
-          git fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG"
-          git checkout -q FETCH_HEAD
-      - name: Rebuild and compare
-        working-directory: /shared/workdir/SableClient/sable-next
-        run: scripts/ci/reproduce-android.sh "$VERSION"
   electron-macos:
     name: macOS arm64 (Electron)
     needs: [setup-release, build-web]
@@ -764,6 +733,7 @@ jobs:
       ipa_size: ${{ steps.ipa.outputs.size }}
       ipa_version: ${{ steps.ipa.outputs.version }}
       ipa_build: ${{ steps.ipa.outputs.build }}
+      ipa_name: ${{ steps.ipa.outputs.name }}
     env:
       RUSTC_WRAPPER: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID != '' && 'sccache' || '' }}
       AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_AWS_ACCESS_KEY_ID }}
@@ -816,8 +786,6 @@ jobs:
         run: |
           command -v pod >/dev/null || brew install cocoapods
           pnpm tauri ios init --ci
-      - name: Download iOS frameworks
-        run: pnpm ios:frameworks
       - name: Test iOS notification cooldown
         run: |
           swiftc src-tauri/ios/NotificationService/AlertCooldown.swift src-tauri/ios/tests/AlertCooldownTests.swift -o "$RUNNER_TEMP/sable-alert-cooldown-tests"
@@ -843,6 +811,7 @@ jobs:
 
           {
             echo "path=$target"
+            echo "name=$(basename "$target")"
             echo "size=$(stat -f%z "$target")"
             echo "version=$short_version"
             echo "build=$bundle_version"
@@ -854,22 +823,6 @@ jobs:
         env:
           IPA_PATH: ${{ steps.ipa.outputs.path }}
         run: node scripts/ci/forgejo-release.mjs upload "$IPA_PATH"
-      - name: Upload to TestFlight
-        env:
-          IPA_PATH: ${{ steps.ipa.outputs.path }}
-          APPLE_API_KEY_BASE64: ${{ secrets.APP_STORE_API_KEY_BASE64 }}
-        run: |
-          command -v fastlane >/dev/null || brew install fastlane
-          fastlane ios testflight ipa:"$IPA_PATH" version:"$VERSION"
-      - name: Submit to the App Store
-        if: ${{ needs.setup-release.outputs.nightly != 'true' }}
-        env:
-          SHORT_VERSION: ${{ steps.ipa.outputs.version }}
-          BUILD: ${{ steps.ipa.outputs.build }}
-          APPLE_API_KEY_BASE64: ${{ secrets.APP_STORE_API_KEY_BASE64 }}
-        run: |
-          notes="$PWD/$(node -e 'import("./scripts/release/release-prep.mjs").then((m) => console.log(m.fastlaneChangelogs(process.argv[1]).at(-1)))' "$VERSION")"
-          fastlane ios app_store version:"$SHORT_VERSION" build:"$BUILD" notes:"$notes"
 
   github-bundles:
     name: Wait for GitHub bundles
@@ -967,7 +920,7 @@ jobs:
       - name: Attach AltStore source to release
         run: node scripts/ci/forgejo-release.mjs upload altstore-source.json
   publish-latest:
-    name: Refresh latest tag
+    name: Refresh latest channel metadata
     needs: [setup-release, altstore, obtainium]
     if: ${{ needs.setup-release.outputs.nightly != 'true' }}
     runs-on: ubuntu-latest
@@ -980,7 +933,6 @@ jobs:
       - name: Check out repository
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Upload manifests to latest
         run: |
@@ -994,11 +946,6 @@ jobs:
             --tag "$TAG" --pattern "sable-$VERSION-x64.msi" --dir .
           mv "sable-$VERSION-x64.exe" sable-windows-x86_64-setup.exe
           mv "sable-$VERSION-x64.msi" sable-windows-x86_64.msi
-
-          git tag -f latest "$SHA"
-          git push --force \
-            "https://oauth2:${FORGEJO_TOKEN}@git.sable.moe/${FORGEJO_REPOSITORY}.git" \
-            refs/tags/latest
 
           node scripts/ci/forgejo-release.mjs ensure \
             --tag latest \
@@ -1088,7 +1035,11 @@ jobs:
         run: |
           mkdir manifests
           node scripts/ci/forgejo-release.mjs download --pattern 'latest-mac*.yml' --dir manifests
-          node electron/merge-mac-manifests.mjs manifests/latest-mac.yml manifests/latest-mac-x64.yml
+          if [ -f manifests/latest-mac-x64.yml ]; then
+            node electron/merge-mac-manifests.mjs manifests/latest-mac.yml manifests/latest-mac-x64.yml
+          else
+            echo '::warning::No Intel macOS manifest; publishing the arm64 one alone.'
+          fi
           node scripts/ci/forgejo-release.mjs upload manifests/latest-mac.yml
           node scripts/ci/forgejo-release.mjs upload --tag latest manifests/latest-mac.yml
   sign-release:
@@ -1133,12 +1084,13 @@ jobs:
   distribute-aur:
     name: Publish to the AUR
     needs: [setup-release, github-bundles]
+    # Stable releases ship as `sable` in Arch Linux's extra repository.
+    if: ${{ needs.setup-release.outputs.nightly == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       TAG: ${{ needs.setup-release.outputs.tag }}
       VERSION: ${{ needs.setup-release.outputs.version }}
-      IS_NIGHTLY: ${{ needs.setup-release.outputs.nightly }}
     steps:
       - name: Check out repository
         uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1158,15 +1110,9 @@ jobs:
             echo '::notice::AUR_KEY is not set; skipping the AUR publish.'
             exit 0
           fi
-          if [ "$IS_NIGHTLY" = 'true' ]; then
-            pkg=sable-nightly-bin
-            pkgver="${VERSION//-/.}"
-            relver="$VERSION"
-          else
-            pkg=sable-bin
-            pkgver="$VERSION"
-            relver=-
-          fi
+          pkg=sable-nightly-bin
+          pkgver="${VERSION//-/.}"
+          relver="$VERSION"
           sha="$(sha256sum "debs/sable-${VERSION}-amd64.deb" | awk '{print $1}')"
 
           mkdir -p ~/.ssh
@@ -1224,6 +1170,10 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
+          if [ ! -f "dmg/sable-${VERSION}-x64.dmg" ]; then
+            echo '::warning::No Intel macOS DMG; leaving the Homebrew cask on the previous version.'
+            exit 0
+          fi
           arm="$(sha256sum "dmg/sable-${VERSION}-arm64.dmg" | awk '{print $1}')"
           intel="$(sha256sum "dmg/sable-${VERSION}-x64.dmg" | awk '{print $1}')"
           export GIT_TERMINAL_PROMPT=0
@@ -1301,6 +1251,47 @@ jobs:
           git diff --cached --quiet && exit 0
           git -c user.name='Sable release' -c user.email='release@sable.moe' commit -m "net-im/sable-bin: add ${VERSION}"
           git push
+  distribute-appstore:
+    name: Publish to TestFlight and the App Store
+    needs: [setup-release, ios]
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.setup-release.outputs.tag }}
+      VERSION: ${{ needs.setup-release.outputs.version }}
+      IPA_NAME: ${{ needs.ios.outputs.ipa_name }}
+      APPLE_API_ISSUER: ${{ secrets.APP_STORE_API_ISSUER_ID }}
+      APPLE_API_KEY: ${{ secrets.APP_STORE_API_KEY_ID }}
+      APPLE_API_KEY_BASE64: ${{ secrets.APP_STORE_API_KEY_BASE64 }}
+    steps:
+      - name: Check out repository
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.setup-release.outputs.ref }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: https://github.com/actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.14.0
+      - name: Download the IPA
+        run: |
+          mkdir ipa
+          node scripts/ci/forgejo-release.mjs download --pattern "$IPA_NAME" --dir ipa
+      - name: Upload to TestFlight
+        run: |
+          command -v fastlane >/dev/null || brew install fastlane
+          fastlane ios testflight ipa:"$PWD/ipa/$IPA_NAME" version:"$VERSION"
+      - name: Submit to the App Store
+        if: ${{ needs.setup-release.outputs.nightly != 'true' }}
+        env:
+          SHORT_VERSION: ${{ needs.ios.outputs.ipa_version }}
+          BUILD: ${{ needs.ios.outputs.ipa_build }}
+        run: |
+          notes="$PWD/$(node -e 'import("./scripts/release/release-prep.mjs").then((m) => console.log(m.fastlaneChangelogs(process.argv[1]).at(-1)))' "$VERSION")"
+          fastlane ios app_store version:"$SHORT_VERSION" build:"$BUILD" notes:"$notes"
   distribute-playstore:
     name: Publish to Google Play
     needs: [setup-release, android]

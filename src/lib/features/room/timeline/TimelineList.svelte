@@ -37,7 +37,12 @@
   import UnreadBadge from '#lib/ui/primitives/UnreadBadge.svelte';
   import Spinner from '#lib/ui/primitives/Spinner.svelte';
   import { rovingFocus } from '#lib/ui/roving-focus.js';
-  import { isDialogOpen, isEditableTarget, matchesBinding } from '#lib/ui/shortcuts/binding.js';
+  import {
+    isComposingKey,
+    isDialogOpen,
+    isEditableTarget,
+    matchesBinding,
+  } from '#lib/ui/shortcuts/binding.js';
   import { bindingFor } from '#lib/ui/shortcuts/bindings.svelte.js';
   import { isMacPlatform } from '#lib/ui/shortcuts/global-shortcuts.js';
 
@@ -52,6 +57,7 @@
     MessageSelection,
     provideMessageSelection,
   } from '../messages/message-selection.svelte.js';
+  import ChatBackground from './ChatBackground.svelte';
   import { LoadRetry } from './load-retry';
   import TimelineItem from './TimelineItem.svelte';
   import TimelineMemberGroup from './TimelineMemberGroup.svelte';
@@ -63,7 +69,6 @@
   import { TimelineEventIndex } from './timeline-event-index';
   import {
     cumulativeReadBy,
-    cumulativeReadTimestamps,
     latestEventId,
     personaLookup,
     replyTarget,
@@ -99,7 +104,7 @@
     onLanded?: () => void;
     onReturnedToLatest?: () => void;
     onRequestHistory: (count?: number) => Promise<boolean>;
-    onRequestFuture: () => Promise<void>;
+    onRequestFuture: () => Promise<boolean>;
     onRetryLoad?: () => Promise<void>;
     threadRootId?: string | null;
     onRead: (eventId: string, fullyRead: boolean) => Promise<void>;
@@ -113,6 +118,7 @@
     onMarkRead?: () => Promise<void>;
     currentUserId?: string | null;
     roomId?: string;
+    background?: boolean;
     members?: readonly MemberView[];
     onJumpToEvent?: (eventId: string, origin?: string | null) => void;
     onJumpToLive?: () => void;
@@ -156,6 +162,7 @@
     callbacks = {},
     currentUserId,
     roomId,
+    background = true,
     members = [],
     onJumpToEvent,
     onJumpToLive,
@@ -230,16 +237,11 @@
       selectionBar?.cancelOrClear();
     }
   );
-  let selectionAnnouncement = $state('');
-  let previousSelectedCount = 0;
-  $effect(() => {
-    const count = selection.count;
-    if (count === previousSelectedCount) return;
-    previousSelectedCount = count;
-    selectionAnnouncement =
-      count > 0
-        ? i18n.t('timeline.selectionAnnounce', { count })
-        : i18n.t('timeline.selectionCleared');
+  let selectionAnnouncement = $derived.by(() => {
+    if (selection.count > 0) {
+      return i18n.t('timeline.selectionAnnounce', { count: selection.count });
+    }
+    return selection.cleared ? i18n.t('timeline.selectionCleared') : '';
   });
   function entryFor(eventId: string | null): TimelineEntry<RowValue> | undefined {
     return entries.find(({ value }) => holdsEvent(value, eventId));
@@ -273,7 +275,6 @@
     )
   );
   let readersByItem = $derived(cumulativeReadBy(timeline.items));
-  let receiptTimestampsByItem = $derived(cumulativeReadTimestamps(timeline.items));
   let menuOpen = $state(false);
   const pagination = new TimelinePagination(
     () => timeline,
@@ -487,18 +488,18 @@
     const content = node.querySelector<HTMLElement>('.window-rows');
     if (!canvas || !content) throw new Error('Timeline window elements are missing');
     let column: HTMLElement | null = null;
-    const widths = new ResizeObserver(() => {
-      measureMediaColumn();
-    });
     function measureMediaColumn(): void {
-      const main = node.querySelector<HTMLElement>('.message-main');
-      if (main !== column) {
-        if (column) widths.unobserve(column);
-        column = main;
-        if (column) widths.observe(column);
-      }
-      mediaColumn = mediaColumnPx(main?.clientWidth ?? estimatedColumnPx(node.clientWidth));
+      mediaColumn = mediaColumnPx(column?.clientWidth ?? estimatedColumnPx(node.clientWidth));
     }
+    const widths = new ResizeObserver(measureMediaColumn);
+    function trackMediaColumn(): void {
+      const main = node.querySelector<HTMLElement>('.message-main');
+      if (main === column) return;
+      if (column) widths.unobserve(column);
+      column = main;
+      if (column) widths.observe(column);
+    }
+    trackMediaColumn();
     measureMediaColumn();
     widths.observe(node);
     const engine = new TimelineWindow<RowValue>({
@@ -508,7 +509,7 @@
       render: async (next) => {
         rows = next;
         await flushed();
-        if (!disposed) measureMediaColumn();
+        if (!disposed) trackMediaColumn();
       },
       onChange: windowChanged,
       onScroll: readerScrolled,
@@ -709,8 +710,17 @@
     if (!controller || !revealed || !isEditableTarget(event.target)) return;
     if (nearLatest && !windowState.pinned) void controller.jumpTo(null, 'start');
   }
+  export function composerKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
+    if (event.defaultPrevented || isComposingKey(event) || !isEditableTarget(event.target)) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !viewport) return;
+    event.preventDefault();
+    const page = viewport.clientHeight * KEY_PAGE_FRACTION;
+    viewport.scrollBy({ top: event.key === 'PageUp' ? -page : page });
+  }
   const ARTICLE = 'article.message:not([aria-hidden="true"])';
   const KEY_PAGE_ITEMS = 8;
+  const KEY_PAGE_FRACTION = 0.875;
   const FOCUSABLE = 'button, a[href], input, textarea, select, [tabindex]';
   const feedItems = rovingFocus({
     orientation: 'vertical',
@@ -807,7 +817,7 @@
     });
   }
   function onTimelineKeydown(event: KeyboardEvent): void {
-    if (event.defaultPrevented || event.isComposing || !active || !selection.active) return;
+    if (event.defaultPrevented || isComposingKey(event) || !active || !selection.active) return;
     if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]')) {
       return;
     }
@@ -835,7 +845,7 @@
   }
   function feedKeydown(event: KeyboardEvent): void {
     const target = event.target;
-    if (!(target instanceof HTMLElement) || event.defaultPrevented) return;
+    if (!(target instanceof HTMLElement) || event.defaultPrevented || isComposingKey(event)) return;
     const article = target.closest<HTMLElement>(ARTICLE);
     if (!article) return;
     const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
@@ -1193,7 +1203,7 @@
     void controller?.jumpTo(null, 'start', !shouldReduceMotion());
   }
   function onJumpShortcut(event: KeyboardEvent): void {
-    if (event.defaultPrevented || event.isComposing || !active) return;
+    if (event.defaultPrevented || isComposingKey(event) || !active) return;
     if (isEditableTarget(event.target) || isDialogOpen()) return;
     const mac = isMacPlatform();
     const pressed = (id: string): boolean => {
@@ -1292,7 +1302,6 @@
   {members}
   {currentUserId}
   readers={(item) => readersByItem.get(item.id) ?? item.read_by}
-  receiptTimestamps={(item) => receiptTimestampsByItem.get(item.id) ?? item.read_timestamps}
   {canRedactOwn}
   {canRedactOthers}
   onMatrixLink={callbacks.onMatrixLink}
@@ -1343,40 +1352,48 @@
       onExit={exitSelection}
     />
   {:else if revealed && unread.active && !unread.loading && (!unreadInView || unreadError !== null)}
-    <div class="unread-bar">
-      <Button
-        class="jump-to-unread"
-        variant="ghost"
-        loading={jumpingUnread}
-        disabled={markingRead}
-        aria-label={i18n.t('timeline.jumpToUnread')}
-        onclick={() => void jumpToUnread()}
-      >
-        <ArrowUpIcon />
-        <span
-          >{unreadCount > 0
-            ? i18n.t('timeline.unreadCount', { count: unreadCount })
-            : i18n.t('timeline.newMessagesUnknown')}</span
+    <div class="unread-float">
+      <div class="unread-bar">
+        <Button
+          class="jump-to-unread"
+          variant="ghost"
+          loading={jumpingUnread}
+          disabled={markingRead}
+          aria-label={i18n.t('timeline.jumpToUnread')}
+          onclick={() => void jumpToUnread()}
         >
-        <span class="unread-action">{i18n.t('timeline.jumpToUnread')}</span>
-      </Button>
-      {#if onMarkRead}
-        <Button variant="ghost" loading={markingRead} onclick={() => void markAllRead()}>
-          <span>{i18n.t('common.markAsRead')}</span>
-          <CheckIcon />
+          <ArrowUpIcon />
+          <span
+            >{unreadCount > 0
+              ? i18n.t('timeline.unreadCount', { count: unreadCount })
+              : i18n.t('timeline.newMessagesUnknown')}</span
+          >
+          <span class="unread-action">{i18n.t('timeline.jumpToUnread')}</span>
         </Button>
+        {#if onMarkRead}
+          <Button
+            variant="ghost"
+            loading={markingRead}
+            aria-label={i18n.t('common.markAsRead')}
+            onclick={() => void markAllRead()}
+          >
+            <span class="unread-action">{i18n.t('common.markAsRead')}</span>
+            <CheckIcon />
+          </Button>
+        {/if}
+      </div>
+      {#if unreadError !== null}
+        <Alert variant="critical" role="alert"
+          >{i18n.t(
+            unreadError === 'jump' ? 'timeline.unreadJumpFailed' : 'timeline.markReadFailed'
+          )}</Alert
+        >
       {/if}
     </div>
-    {#if unreadError !== null}
-      <Alert variant="critical" role="alert"
-        >{i18n.t(
-          unreadError === 'jump' ? 'timeline.unreadJumpFailed' : 'timeline.markReadFailed'
-        )}</Alert
-      >
-    {/if}
   {/if}
 
   <div class="timeline-stage">
+    {#if background}<ChatBackground {roomId} />{/if}
     {#if historyLoadingVisible}
       <div
         class="timeline-loading history-loading"
@@ -1614,6 +1631,7 @@
     display: flex;
     flex: 1;
     flex-direction: column;
+    isolation: isolate;
     min-height: 0;
     min-width: 0;
     position: relative;
@@ -1652,7 +1670,7 @@
   }
 
   .future-loading {
-    inset-block-end: var(--space-200);
+    inset-block-end: calc(var(--space-200) + var(--composer-overlap, 0%));
     /* stylelint-disable-next-line csstools/use-logical -- centred, so the same in both directions */
     left: 50%;
     transform: translateX(-50%);
@@ -1711,7 +1729,7 @@
   }
 
   .window-rows {
-    padding-block-end: var(--timeline-foot-height);
+    padding-block-end: calc(var(--timeline-foot-height) + var(--composer-overlap, 0%));
   }
 
   @media (width >= 30rem) {
@@ -1741,6 +1759,15 @@
 
   .layout-bubble .item {
     padding-bottom: 0;
+  }
+
+  .unread-float {
+    backdrop-filter: var(--timeline-overlay-backdrop, none);
+    background: var(--timeline-overlay-container, var(--surface-container));
+    inset-block-start: 0;
+    inset-inline: 0 var(--timeline-scrollbar-size);
+    position: absolute;
+    z-index: 2;
   }
 
   .unread-bar {
@@ -1781,15 +1808,15 @@
   }
 
   .timeline-foot {
-    align-items: center;
-    background: var(--surface-container);
+    align-items: end;
+    background: var(--timeline-foot-background, var(--surface-container));
     display: flex;
     gap: var(--space-200);
     height: var(--timeline-foot-height);
-    inset-block-end: 0;
+    inset-block-end: var(--composer-overlap, 0%);
     inset-inline: 0 var(--timeline-scrollbar-size);
     justify-content: space-between;
-    padding: 0 var(--page-gutter);
+    padding: 0 var(--page-gutter) var(--space-050);
     position: absolute;
     z-index: 1;
   }
@@ -1801,7 +1828,7 @@
   .timeline-jumps {
     align-items: center;
     inset-inline: 0;
-    bottom: calc(var(--timeline-foot-height) + var(--space-200));
+    bottom: calc(var(--timeline-foot-height) + var(--space-200) + var(--composer-overlap, 0%));
     display: flex;
     gap: var(--space-200);
     margin-inline: auto;

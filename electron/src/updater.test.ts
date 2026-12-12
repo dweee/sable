@@ -28,7 +28,7 @@ vi.mock('node:fs', () => ({
 vi.mock('electron', () => ({ app: mocks.app, ipcMain: { handle: mocks.handle } }));
 vi.mock('electron-updater', () => ({ autoUpdater: mocks }));
 
-import { registerUpdater, setUpdateChannel, supportsAutoUpdate } from './updater';
+import { registerUpdater, supportsAutoUpdate } from './updater';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -55,9 +55,8 @@ beforeEach(() => {
 
 test('package-managed Linux installs do not configure or check the self-update feed', async () => {
   expect(supportsAutoUpdate()).toBe(false);
-  setUpdateChannel('stable');
-  expect(mocks.setFeedURL).not.toHaveBeenCalled();
   registerUpdater(() => true);
+  expect(mocks.setFeedURL).not.toHaveBeenCalled();
   const handler = mocks.handle.mock.calls.find(([channel]) => channel === 'sable-update-check');
   expect(handler).toBeDefined();
   expect(await handler?.[1]({ senderFrame: {} })).toBeNull();
@@ -90,9 +89,8 @@ test.each(['darwin', 'win32'])('%s retains updates without Linux metadata', (pla
 test('MAS builds do not configure or check for updates', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin', mas: true });
   expect(supportsAutoUpdate()).toBe(false);
-  setUpdateChannel('stable');
-  expect(mocks.setFeedURL).not.toHaveBeenCalled();
   registerUpdater(() => true);
+  expect(mocks.setFeedURL).not.toHaveBeenCalled();
   const handler = mocks.handle.mock.calls.find(([channel]) => channel === 'sable-update-check');
   expect(handler).toBeDefined();
   expect(await handler?.[1]({ senderFrame: {} })).toBeNull();
@@ -192,7 +190,6 @@ test.each([
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     expect(updater.supportsAutoUpdate()).toBe(false);
-    updater.setUpdateChannel('stable');
     updater.registerUpdater(() => true);
     const event = { senderFrame: {} };
     const handler = (name: string) => {

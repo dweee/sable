@@ -6,10 +6,9 @@ import type {
 } from '#src/generated/protocol';
 import type { GifProviderSetting } from '#lib/gif/providers.js';
 import type { MemberSort } from '#lib/rooms/member-listing.js';
-import type { RoomSort } from '#lib/rooms/room-sort.js';
+import type { RoomSort, SpaceSort } from '#lib/rooms/room-sort.js';
 import { SYSTEM_TIME_ZONE, timeZoneValues } from '#lib/ui/time-zones.js';
 import { languageValues, SYSTEM_LANGUAGE } from '#lib/locales.js';
-import { isNightlyBuild } from '#lib/platform/build-channel.js';
 import {
   customTitleBarDefault,
   hardwareVideoEncodeDefault,
@@ -27,7 +26,9 @@ export type ImageMetadata = 'location' | 'all' | 'keep';
 export type MatrixLinkSelector = 'sable' | 'matrix' | 'custom';
 export type TimelineEmoteSize = 'default' | '20' | '24' | '32' | '48' | '64';
 export type DateFormat = 'auto' | 'dmy' | 'mdy' | 'ymd';
-export type WeekStart = 'sunday' | 'monday' | 'saturday';
+export type ClockFormat = 'system' | '12' | '24';
+export type WeekStart = 'system' | 'sunday' | 'monday' | 'saturday';
+export type LegacyWeekStart = Exclude<WeekStart, 'system'>;
 export type ThemeMode = 'system' | 'dark' | 'light';
 export type ShowRoomIcon = 'always' | 'sometimes' | 'collapsed' | 'never';
 export type MessagePreviews = 'off' | 'direct' | 'rooms' | 'all';
@@ -70,6 +71,31 @@ export type PersonaSelectionScope = 'account' | 'space' | 'room' | 'picker';
 export type ReplyPreviewStyle = 'connected' | 'compact' | 'expanded';
 export type CaptionPosition = 'above' | 'below' | 'inline' | 'hidden';
 export type UsernameClick = 'mention' | 'profile';
+export const MESSAGE_GESTURE_ACTIONS = [
+  'none',
+  'react',
+  'reply',
+  'thread',
+  'edit',
+  'copy',
+  'matrix-link',
+  'link',
+  'pin',
+  'bookmark',
+  'forward',
+  'download',
+  'select',
+  'mark-unread',
+  'reactions',
+  'receipts',
+  'edit-history',
+  'source',
+  'report',
+  'delete',
+] as const;
+export type MessageGestureAction = (typeof MESSAGE_GESTURE_ACTIONS)[number];
+export const MESSAGE_SWIPE_ACTIONS = [...MESSAGE_GESTURE_ACTIONS, 'members'] as const;
+export type MessageSwipeAction = (typeof MESSAGE_SWIPE_ACTIONS)[number];
 export const CALL_MODES = ['auto', 'legacy', 'compatibility', 'matrix_2'] as const;
 export type CallModePreference = (typeof CALL_MODES)[number];
 export const CALL_INPUT_MODES = ['voice-activity', 'push-to-talk'] as const;
@@ -101,11 +127,11 @@ export const WEBRTC_IP_POLICIES = [
   'default_public_interface_only',
   'disable_non_proxied_udp',
 ] as const;
-export const UPDATE_CHANNELS = ['stable', 'nightly'] as const;
+export const INPUT_MODES = ['auto', 'touch', 'mouse'] as const;
 export const PUSH_INACTIVE_TIMEOUTS = ['off', '1', '5', '10', '15', '30'] as const;
 export type PushInactiveTimeout = (typeof PUSH_INACTIVE_TIMEOUTS)[number];
-export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 export type WebRtcIpPolicy = (typeof WEBRTC_IP_POLICIES)[number];
+export type InputMode = (typeof INPUT_MODES)[number];
 export type CallScreenFramerate = (typeof CALL_SCREEN_FRAMERATES)[number];
 export type CallVideoResolution = (typeof CALL_VIDEO_RESOLUTIONS)[number];
 export type CallVideoBitrate = (typeof CALL_VIDEO_BITRATES)[number];
@@ -217,6 +243,8 @@ interface Scope {
   device?: true;
   /** Kept per account even when `device`. */
   perAccount?: true;
+  /** Kept for older builds, which read it instead of this newer setting. */
+  replacedBy?: string;
 }
 
 const toggle = (value: boolean, scope: Scope = {}) => ({
@@ -276,7 +304,10 @@ const SETTINGS = {
   ),
   theme: choice<ThemeMode>(['system', 'dark', 'light'], 'system', { account: true }),
   deploymentTheme: toggle(true, { account: true }),
+  saturation: range(0, 2, 1, { device: true }),
   quickCss: text(''),
+  chatBackgroundImage: text('', { account: true }),
+  chatBackgroundColor: text('', { account: true }),
   fontFamily: text('', { account: true, device: true }),
   fontFamilyMono: text('', { account: true, device: true }),
   codeLigatures: toggle(true, { account: true }),
@@ -332,12 +363,20 @@ const SETTINGS = {
   tintRoomIcons: toggle(false, { account: true }),
   showBridgeBadges: toggle(true, { account: true }),
   showSpaceEvents: toggle(true, { account: true }),
+  showActiveThreadsInSidebar: toggle(true, { account: true }),
   showAlertZoo: toggle(false),
 
-  hour24Clock: toggle(false, { account: true }),
+  clockFormat: choice<ClockFormat>(['system', '12', '24'], 'system', { account: true }),
   dateFormat: choice<DateFormat>(['auto', 'dmy', 'mdy', 'ymd'], 'auto', { account: true }),
   timeZone: choice(timeZoneValues(), SYSTEM_TIME_ZONE, { account: true, device: true }),
-  weekStart: choice<WeekStart>(['sunday', 'monday', 'saturday'], 'sunday', { account: true }),
+  weekStartDay: choice<WeekStart>(['system', 'sunday', 'monday', 'saturday'], 'system', {
+    account: true,
+  }),
+  hour24Clock: toggle(false, { account: true, replacedBy: 'clockFormat' }),
+  weekStart: choice<LegacyWeekStart>(['sunday', 'monday', 'saturday'], 'sunday', {
+    account: true,
+    replacedBy: 'weekStartDay',
+  }),
 
   hideMembershipEvents: toggle(false, { account: true }),
   hideProfileChanges: toggle(true, { account: true }),
@@ -358,12 +397,17 @@ const SETTINGS = {
     account: true,
   }),
   usernameClick: choice<UsernameClick>(['mention', 'profile'], 'mention', { account: true }),
-  doubleTapReact: toggle(true, { account: true }),
-  messageSwipeAction: choice(['reply', 'members'], 'reply', { account: true }),
+  doubleTapAction: choice(MESSAGE_GESTURE_ACTIONS, 'react', { account: true }),
+  messageSwipeAction: choice(MESSAGE_SWIPE_ACTIONS, 'reply', { account: true }),
+  messageLongSwipeAction: choice(MESSAGE_SWIPE_ACTIONS, 'edit', { account: true }),
+  messageSwipeEndAction: choice(MESSAGE_SWIPE_ACTIONS, 'none', { account: true }),
+  messageLongSwipeEndAction: choice(MESSAGE_SWIPE_ACTIONS, 'none', { account: true }),
   showSingleReactionCount: toggle(true, { account: true }),
   showAllTimestamps: toggle(false, { account: true }),
   showRoleTooltip: toggle(false, { account: true }),
   hideMessageShields: toggle(false, { account: true }),
+  expandedMessageActions: toggle(false, { account: true, device: true }),
+  messageActionReactions: toggle(true, { account: true, device: true }),
   doubleTapReaction: text('❤️', { account: true }),
   hideTypingIndicators: toggle(false, { account: true }),
   memberSort: choice<MemberSort>(['name-asc', 'name-desc', 'newest', 'oldest'], 'name-asc', {
@@ -375,6 +419,11 @@ const SETTINGS = {
   directSort: choice<RoomSort>(['recent', 'unread-first', 'name-asc', 'name-desc'], 'recent', {
     account: true,
   }),
+  spaceSort: choice<SpaceSort>(
+    ['canonical', 'recent', 'unread-first', 'name-asc', 'name-desc'],
+    'canonical',
+    { account: true }
+  ),
   groupMembersByPresence: toggle(true, { account: true }),
   filterPronounsByLanguage: toggle(true, { account: true }),
   showPronouns: toggle(true, { account: true }),
@@ -389,6 +438,7 @@ const SETTINGS = {
     device: true,
   }),
   sedEdits: toggle(false, { account: true }),
+  botCommands: toggle(true, { account: true }),
   linkMscReferences: choice(['ask', 'always', 'never'], 'ask', { account: true }),
   inlineEditing: toggle(false, { account: true }),
   mentionInReplies: toggle(true, { account: true }),
@@ -405,7 +455,6 @@ const SETTINGS = {
   composerButtonOrder: list<ComposerButton>(COMPOSER_ORDER_VALUES, [...COMPOSER_BUTTONS], {
     account: true,
   }),
-  scheduleInEncryptedRooms: toggle(true),
   sendAttachmentAsCaption: toggle(true, { account: true }),
   sendAttachmentsAsGallery: toggle(false, { account: true }),
   imageMetadata: choice<ImageMetadata>(['location', 'all', 'keep'], 'location'),
@@ -456,6 +505,7 @@ const SETTINGS = {
   reuploadGifs: toggle(false, { account: true }),
   urlPreviews: toggle(false, { account: true, perAccount: true }),
   themeFileCards: toggle(true, { account: true }),
+  compactEmbeds: toggle(false, { account: true }),
   encryptedUrlPreviews: toggle(false, { perAccount: true }),
   clientEmbeds: toggle(false),
   encryptedClientEmbeds: toggle(false),
@@ -468,6 +518,7 @@ const SETTINGS = {
 
   systemNotifications: toggle(true, { device: true }),
   inAppBanners: toggle(isNativeMobile(), { device: true }),
+  syncOnPush: toggle(false, { device: true }),
   badgeDefaultDirect: choice<BadgeNotificationMode>(['all', 'mentions', 'quiet'], 'all', {
     account: true,
   }),
@@ -486,6 +537,7 @@ const SETTINGS = {
   faviconForMentionsOnly: toggle(false, { account: true }),
   ringForGroupCalls: toggle(false, { account: true }),
   alwaysShowCallButton: toggle(false, { account: true }),
+  confirmCallSwitch: toggle(true, { account: true }),
   callScreenPreview: toggle(true, { account: true }),
   callMode: choice(CALL_MODES, 'auto'),
   callServiceUrl: text(''),
@@ -539,7 +591,6 @@ const SETTINGS = {
   telemetryAsked: toggle(false, { device: true }),
 
   autoUpdateCheck: toggle(true, { device: true }),
-  updateChannel: choice(UPDATE_CHANNELS, isNightlyBuild() ? 'nightly' : 'stable', { device: true }),
   closeToTray: toggle(false, { device: true }),
   askDownloadLocation: toggle(true, { device: true }),
   minimizeToTray: toggle(false, { device: true }),
@@ -550,6 +601,7 @@ const SETTINGS = {
   hardwareVideoDecode: toggle(true, { device: true }),
   smoothScrolling: toggle(true, { device: true }),
   webRtcIpPolicy: choice(WEBRTC_IP_POLICIES, 'default', { device: true }),
+  inputMode: choice(INPUT_MODES, 'auto', { device: true }),
   launchAtLogin: toggle(false, { device: true }),
   startMinimized: toggle(false, { device: true }),
 
@@ -616,6 +668,14 @@ export const ACCOUNT_PREFERENCES = PREFERENCE_KEYS.filter((key) => SETTINGS[key]
 export const ACCOUNT_STORED_PREFERENCES: ReadonlySet<keyof Preferences> = new Set(
   PREFERENCE_KEYS.filter((key) => SETTINGS[key].perAccount || !SETTINGS[key].device)
 );
+/** Older settings, kept for older builds, and the settings that replaced them. */
+export const REPLACED_SETTINGS = Object.fromEntries(
+  PREFERENCE_KEYS.flatMap((key) => {
+    const { replacedBy } = SETTINGS[key] as Scope;
+    return replacedBy ? [[key, replacedBy]] : [];
+  })
+) as Readonly<Record<string, keyof Preferences>>;
+
 export const NON_SYNCABLE_KEYS: ReadonlySet<keyof Preferences> = new Set(
   PREFERENCE_KEYS.filter((key) => SETTINGS[key].device)
 );

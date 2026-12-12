@@ -10,9 +10,11 @@ import { isCoreError } from '#src/transport';
 
 import { knockRoom, openDirectMessage } from '#lib/core/api/rooms.js';
 import type { E2eePolicy } from '#lib/deployment/e2ee-policy.js';
+import type { PersonaStore } from '#lib/personas/personas.svelte.js';
 import { setMemberLook } from '#lib/core/api/members.js';
 import { joinOrOfferKnock } from '#lib/rooms/join-or-knock.js';
-import { parseMatrixLink, parseSlash } from '#lib/model/model.js';
+import { parseSlash } from '#lib/model/model.js';
+import { matrixLinkHost, parseMatrixLink } from '#lib/rooms/matrix-link.js';
 import { currentFix } from '#lib/platform/geolocation.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 
@@ -37,7 +39,7 @@ export type SlashRpc = {
     Rpc['room_state'],
     'addWidget' | 'sendEvent' | 'setName' | 'setTopic' | 'updateServerAcl'
   >;
-  personas: Pick<Rpc['personas'], 'disableRoom' | 'list' | 'remove' | 'save' | 'setSelection'>;
+  personas: Pick<Rpc['personas'], 'disableRoom' | 'list' | 'remove' | 'save'>;
 };
 
 export type SlashContext = {
@@ -46,6 +48,7 @@ export type SlashContext = {
   formatted?: string | null;
   developerTools?: boolean;
   rpc: SlashRpc;
+  personas: Pick<PersonaStore, 'select'>;
   e2eePolicy: () => Promise<E2eePolicy>;
   persona?: () => PerMessageProfileView | null;
 };
@@ -59,7 +62,6 @@ export type SlashOutcome =
       verbatim?: boolean;
     }
   | { kind: 'gifSearch'; query: string }
-  | { kind: 'bugReport' }
   | { kind: 'knock'; address: string; via: string[] }
   | { kind: 'done'; notice?: { key: string; values?: Record<string, string> } }
   | { kind: 'error'; key: string; values?: Record<string, string> };
@@ -330,8 +332,6 @@ async function run(
 ): Promise<SlashOutcome> {
   const { roomId, userId, rpc, e2eePolicy } = context;
   switch (invocation.command) {
-    case 'bug_report':
-      return { kind: 'bugReport' };
     case 'gif_search':
       return { kind: 'gifSearch', query: invocation.query };
     case 'gesture':
@@ -470,18 +470,10 @@ async function run(
       await rpc.personas.remove({ id: invocation.id });
       return DONE;
     case 'use_persona':
-      await rpc.personas.setSelection({
-        room_id: roomId,
-        persona_id: invocation.id,
-        valid_until: invocation.valid_until,
-      });
+      await context.personas.select(roomId, invocation.id, invocation.valid_until);
       return DONE;
     case 'reset_persona':
-      await rpc.personas.setSelection({
-        room_id: roomId,
-        persona_id: null,
-        valid_until: null,
-      });
+      await context.personas.select(roomId, null);
       return DONE;
     case 'disable_room_personas':
       await rpc.personas.disableRoom({ room_id: roomId });
@@ -576,19 +568,22 @@ function spellMentions(body: string, formatted: string | null | undefined): stri
 }
 
 export async function runSlash(body: string, context: SlashContext): Promise<SlashResult> {
-  let parsed = parseSlash(body, context.formatted ?? null);
+  let parsed = parseSlash(body, context.formatted ?? null, matrixLinkHost());
   if (parsed.kind === 'usage') {
-    const retried = parseSlash(spellMentions(body, context.formatted), context.formatted ?? null);
+    const retried = parseSlash(
+      spellMentions(body, context.formatted),
+      context.formatted ?? null,
+      matrixLinkHost()
+    );
     if (retried.kind !== 'usage') parsed = retried;
   }
 
   switch (parsed.kind) {
     case 'none':
+    case 'unknown':
       return { kind: 'message', body, msgtype: 'text' };
     case 'literal':
-      return { kind: 'message', body: parsed.body, msgtype: 'text', formatted: null };
-    case 'unknown':
-      throw new SlashError('composer.slashUnknown', { name: parsed.name });
+      return { kind: 'message', body: parsed.body, msgtype: 'text', formatted: parsed.formatted };
     case 'usage':
     case 'command': {
       if (parsed.developer_only && context.developerTools !== true) {

@@ -1,11 +1,11 @@
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 
 import { imageMime as sniffImageMime } from '#lib/media-signatures.js';
 import { appMime } from '#lib/mime.js';
 
 import { electronBridge } from './electron.js';
 import type { FileFilter } from './file-dialog-types.js';
-import { isNativeMobile } from './os.js';
+import { isIos, isNativeMobile } from './os.js';
 import { rawInvoke } from './raw-invoke.js';
 
 export type SaveOutcome = 'saved' | 'cancelled' | 'failed';
@@ -43,14 +43,15 @@ export async function saveFile(
       [mimeFromName(filename), blob.type, sniffImageMime(bytes) ?? ''].find(
         (candidate) => candidate !== '' && candidate !== 'application/octet-stream'
       ) ?? 'application/octet-stream';
-    const name = withExtension(safeFileName(filename), mime);
+    const safeName = safeFileName(filename);
+    const name = /\.[^.]+$/u.test(safeName) ? safeName : withExtension(safeName, mime);
 
     const electron = electronBridge();
     if (electron) {
       const saved = await electron.saveFile({
         name,
         bytes,
-        filters: filtersFor(mime) ?? [],
+        filters: mimeFromName(name) === 'application/octet-stream' ? [] : (filtersFor(mime) ?? []),
         askLocation,
       });
       return saved === null ? 'cancelled' : 'saved';
@@ -172,6 +173,10 @@ export function sharesLinks(): boolean {
 }
 
 export async function shareLink(url: string): Promise<void> {
+  if (isIos()) {
+    await invoke('share_url', { url });
+    return;
+  }
   if (isNativeMobile()) {
     const { shareText } = await import('@choochmeque/tauri-plugin-sharekit-api');
     await shareText(url);

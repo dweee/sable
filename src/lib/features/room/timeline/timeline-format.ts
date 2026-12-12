@@ -60,20 +60,28 @@ function isVisibleEvent(
   preferences: TimelinePreferences,
   context: TimelineFilterContext
 ): boolean {
-  const memberEventsHidden = Boolean(context.readOnly) && preferences.hideMemberInReadOnly;
-  switch (item.visibility) {
+  const hideInReadOnly = Boolean(context.readOnly) && preferences.hideMemberInReadOnly;
+  const { content, visibility } = item;
+  switch (visibility) {
     case 'membership':
-      return !preferences.hideMembershipEvents && !memberEventsHidden;
+      return !preferences.hideMembershipEvents && !hideInReadOnly;
     case 'membership_other':
-      return (
-        !preferences.hideMembershipEvents && !memberEventsHidden && preferences.showHiddenEvents
-      );
+      return !preferences.hideMembershipEvents && !hideInReadOnly && preferences.showHiddenEvents;
     case 'profile_change':
-      return !preferences.hideProfileChanges && !memberEventsHidden;
+      return !preferences.hideProfileChanges && !hideInReadOnly;
     case 'tombstone':
-      return preferences.showTombstoneEvents;
+      return (
+        preferences.showTombstoneEvents &&
+        !(preferences.hideSentBeforeJoined && isSentBeforeJoined(item))
+      );
     case 'hidden':
-      return preferences.showHiddenEvents && preferences.hiddenEventOther;
+      return (
+        preferences.showHiddenEvents &&
+        preferences.hiddenEventOther &&
+        (!hideInReadOnly ||
+          content.kind !== 'state_event' ||
+          content.event_type !== 'm.room.server_acl')
+      );
     case 'always':
       return (
         !(preferences.hideTopicChanges && isTopicChange(item)) &&
@@ -84,7 +92,9 @@ function isVisibleEvent(
 
 export function isSentBeforeJoined(item: TimelineItemView): boolean {
   return (
-    item.content.kind === 'unable_to_decrypt' && item.content.reason === 'sent_before_we_joined'
+    (item.content.kind === 'unable_to_decrypt' &&
+      item.content.reason === 'sent_before_we_joined') ||
+    (item.content.kind === 'redacted' && item.content.pruned)
   );
 }
 
@@ -335,7 +345,7 @@ export function isCollapsed(
     current.sender !== null &&
     current.sender === previous.sender &&
     personaKey(current) === personaKey(previous) &&
-    Math.abs(current.timestamp - previous.timestamp) < 120_000
+    Math.abs(current.timestamp - previous.timestamp) < 300_000
   );
 }
 
@@ -363,30 +373,6 @@ export function latestEventId(items: readonly TimelineItemView[]): string | null
     if (eventId) return eventId;
   }
   return null;
-}
-
-/** Preserve the latest receipt's time, including when it has no timestamp. */
-export function cumulativeReadTimestamps(
-  items: readonly TimelineItemView[]
-): Map<string, Readonly<Record<string, number>>> {
-  const timestamps = new Map<string, Readonly<Record<string, number>>>();
-  const seen = new Set<string>();
-  let cumulative: Record<string, number> = {};
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    const fresh = item.read_by.filter((userId) => !seen.has(userId));
-    if (fresh.length > 0) {
-      cumulative = { ...cumulative };
-      for (const userId of fresh) {
-        seen.add(userId);
-        if (Object.hasOwn(item.read_timestamps, userId)) {
-          cumulative[userId] = item.read_timestamps[userId];
-        }
-      }
-    }
-    timestamps.set(item.id, cumulative);
-  }
-  return timestamps;
 }
 
 export type ReplyDirection = 'older' | 'newer';

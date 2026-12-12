@@ -1,22 +1,18 @@
 {
-  "upcoming": {
+  "v26.12.3": {
     "added": [
-      "deploymentTheme",
-      "showEncryptionStatusIcon",
-      "matrixLinkSelector",
-      "matrixLinkCustom"
+      "confirmCallSwitch",
+      "messageLongSwipeAction",
+      "messageSwipeEndAction",
+      "messageLongSwipeEndAction",
+      "doubleTapAction"
     ],
     "changed": []
   },
-  "v26.11.4": {
+  "v26.12.2": {
     "added": [
-      "hideSentBeforeJoined"
-    ],
-    "changed": []
-  },
-  "v26.11.3": {
-    "added": [
-      "bannerFit"
+      "inputMode",
+      "compactEmbeds"
     ],
     "changed": []
   }

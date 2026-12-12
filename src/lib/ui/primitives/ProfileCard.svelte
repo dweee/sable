@@ -13,6 +13,7 @@
 
   import Avatar from './Avatar.svelte';
   import PresenceDot from './PresenceDot.svelte';
+  import StatusEmoji from './StatusEmoji.svelte';
   import {
     BLACK,
     WHITE,
@@ -220,8 +221,7 @@
             aria-label={i18n.t('settings.status')}
             tabindex="0"
           >
-            {#if statusEmoji}<span class="profile-card-status-emoji">{statusEmoji}</span
-              >{/if}{status}
+            <StatusEmoji emoji={statusEmoji} />{status}
           </p>
         {/if}
       </div>
@@ -537,11 +537,6 @@
     overflow-y: auto;
   }
 
-  .profile-card-status-emoji {
-    font-size: var(--font-size-heading);
-    margin-inline-end: var(--space-150);
-  }
-
   .profile-card-identity {
     padding: var(--space-300) var(--space-400) var(--space-400);
   }
@@ -575,7 +570,7 @@
     margin-bottom: var(--space-050);
   }
 
-  .profile-card-heading :global(.btn:last-child) {
+  .profile-card-heading :global(.pill:last-child) {
     margin-inline-start: auto;
   }
 

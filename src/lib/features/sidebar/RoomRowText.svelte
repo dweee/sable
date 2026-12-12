@@ -1,14 +1,21 @@
 <script module lang="ts">
+  import type { PreviewEmote } from '#src/generated/protocol';
+
   export interface RoomPreview {
     sender: string | null;
     text: string;
+    emotes: readonly PreviewEmote[];
   }
 </script>
 
 <script lang="ts">
   import type { RoomListItemView, StatusView } from '#src/generated/protocol';
+  import PreviewSegments from '#lib/features/room/messages/PreviewSegments.svelte';
+  import { previewSegments } from '#lib/features/room/messages/reply-preview.js';
+  import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import CalendarRowEvent from '#lib/features/calendar/CalendarRowEvent.svelte';
+  import StatusEmoji from '#lib/ui/primitives/StatusEmoji.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import { i18n } from '#lib/i18n.js';
 
@@ -20,6 +27,9 @@
   }
 
   let { name, room, preview = null, peerStatus = null }: Props = $props();
+
+  const SENDER_MARKER = '\uFFFC';
+  let emotesShown = $derived(mediaPreviewSettings.shownIn(room));
 </script>
 
 <span class="room-text">
@@ -27,10 +37,15 @@
   {#if preview}
     <span class="room-topic">
       {#if preview.sender}
-        <strong class="room-preview-sender"
-          >{i18n.t('nav.previewSender', { name: preview.sender })}</strong
-        >
-      {/if}<bdi>{preview.text}</bdi>
+        {@const [before, after] = i18n
+          .t('nav.previewSender', { name: SENDER_MARKER })
+          .split(SENDER_MARKER)}
+        <strong class="room-preview-sender">{before}<bdi>{preview.sender}</bdi>{after}</strong>
+      {/if}<bdi
+        ><PreviewSegments
+          segments={previewSegments(preview.text, emotesShown ? preview.emotes : [])}
+        /></bdi
+      >
     </span>
   {:else if room?.is_direct && room.topic && preferences.showDmTopics}
     <span class="room-topic"><bdi>{room.topic}</bdi></span>
@@ -39,8 +54,7 @@
     <Tooltip label={peerStatusLabel}>
       {#snippet trigger({ props })}
         <span {...props} class="room-topic">
-          {#if peerStatus.emoji}<span class="room-status-emoji">{peerStatus.emoji}</span
-            >{/if}{peerStatus.text}
+          <StatusEmoji emoji={peerStatus.emoji} />{peerStatus.text}
         </span>
       {/snippet}
     </Tooltip>
@@ -67,10 +81,6 @@
 
   .room-preview-sender {
     font-weight: var(--font-weight-600);
-    margin-inline-end: var(--space-050);
-  }
-
-  .room-status-emoji {
     margin-inline-end: var(--space-050);
   }
 
