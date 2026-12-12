@@ -44,10 +44,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
@@ -104,10 +117,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
