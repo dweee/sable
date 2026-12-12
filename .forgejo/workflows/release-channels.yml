@@ -65,10 +65,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
@@ -130,10 +143,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
@@ -166,9 +192,9 @@ jobs:
         python3 ci/release-channel.py build --system x86_64-linux
     - name: Remove cache reader
       if: ${{ always() }}
-      run: nix shell --option max-jobs 0 --option builders "" --option allow-import-from-derivation false --option
-        accept-flake-config false --no-write-lock-file --inputs-from . nixpkgs#python3 -c python3 ci/configure-niks3.py
-        --cleanup
+      run: if [ -f flake.nix ] && [ -f ci/configure-niks3.py ]; then nix shell --option max-jobs 0 --option builders
+        "" --option allow-import-from-derivation false --option accept-flake-config false --no-write-lock-file --inputs-from
+        . nixpkgs#python3 -c python3 ci/configure-niks3.py --cleanup; fi
   retain_x86_64_linux:
     runs-on: nix
     timeout-minutes: 360
@@ -202,10 +228,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
@@ -229,9 +268,9 @@ jobs:
         python3 ci/release-channel.py retain --system x86_64-linux
     - name: Remove private reader
       if: ${{ always() }}
-      run: nix shell --option max-jobs 0 --option builders "" --option allow-import-from-derivation false --option
-        accept-flake-config false --no-write-lock-file --inputs-from . nixpkgs#python3 -c python3 ci/configure-niks3.py
-        --cleanup
+      run: if [ -f flake.nix ] && [ -f ci/configure-niks3.py ]; then nix shell --option max-jobs 0 --option builders
+        "" --option allow-import-from-derivation false --option accept-flake-config false --no-write-lock-file --inputs-from
+        . nixpkgs#python3 -c python3 ci/configure-niks3.py --cleanup; fi
   build_aarch64_linux:
     runs-on: braco
     timeout-minutes: 360
@@ -265,10 +304,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Configure job-local private cache reader
       env:
         NIKS3_READ_NETRC: ${{ secrets.FLAKEY_NIKS3_READ_NETRC }}
@@ -290,9 +342,9 @@ jobs:
         python3 ci/release-channel.py build --system aarch64-linux
     - name: Remove cache reader
       if: ${{ always() }}
-      run: nix shell --option max-jobs 0 --option builders "" --option allow-import-from-derivation false --option
-        accept-flake-config false --no-write-lock-file --inputs-from . nixpkgs#python3 -c python3 ci/configure-niks3.py
-        --cleanup
+      run: if [ -f flake.nix ] && [ -f ci/configure-niks3.py ]; then nix shell --option max-jobs 0 --option builders
+        "" --option allow-import-from-derivation false --option accept-flake-config false --no-write-lock-file --inputs-from
+        . nixpkgs#python3 -c python3 ci/configure-niks3.py --cleanup; fi
   retain_aarch64_linux:
     runs-on: braco
     timeout-minutes: 360
@@ -321,10 +373,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Configure job-local private reader
       env:
         NIKS3_READ_NETRC: ${{ secrets.FLAKEY_NIKS3_READ_NETRC }}
@@ -337,9 +402,9 @@ jobs:
         python3 ci/release-channel.py retain --system aarch64-linux
     - name: Remove private reader
       if: ${{ always() }}
-      run: nix shell --option max-jobs 0 --option builders "" --option allow-import-from-derivation false --option
-        accept-flake-config false --no-write-lock-file --inputs-from . nixpkgs#python3 -c python3 ci/configure-niks3.py
-        --cleanup
+      run: if [ -f flake.nix ] && [ -f ci/configure-niks3.py ]; then nix shell --option max-jobs 0 --option builders
+        "" --option allow-import-from-derivation false --option accept-flake-config false --no-write-lock-file --inputs-from
+        . nixpkgs#python3 -c python3 ci/configure-niks3.py --cleanup; fi
   promote:
     runs-on: nix
     timeout-minutes: 30
@@ -379,10 +444,23 @@ jobs:
       run: |
         set -eu
         auth=$(printf "x-access-token:%s" "$TOKEN" | base64 | tr -d "\n")
-        git init -q .
-        git remote add origin "$SERVER/$REPO.git"
-        git -c http.extraHeader="Authorization: Basic $auth" fetch -q origin "$SHA"
+        fetched=0
+        for attempt in 1 2 3; do
+          rm -rf .git
+          git init -q .
+          git remote add origin "$SERVER/$REPO.git"
+          if GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth" GIT_CONFIG_KEY_1=http.version GIT_CONFIG_VALUE_1=HTTP/1.1 git fetch -q origin "$SHA"; then
+            fetched=1
+            break
+          fi
+          case "$attempt" in
+            1) sleep 5 ;;
+            2) sleep 15 ;;
+          esac
+        done
+        [ "$fetched" = 1 ]
         git checkout -q --detach FETCH_HEAD
+        [ "$(git rev-parse HEAD)" = "$SHA" ]
     - name: Start isolated Determinate daemon
       run: |-
         set -eu
