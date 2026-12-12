@@ -190,7 +190,6 @@ test.each([
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     expect(updater.supportsAutoUpdate()).toBe(false);
-    updater.setUpdateChannel('stable');
     updater.registerUpdater(() => true);
     const event = { senderFrame: {} };
     const handler = (name: string) => {
