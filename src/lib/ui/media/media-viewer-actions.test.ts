@@ -1,18 +1,27 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
-const { copyImage, info, error } = vi.hoisted(() => ({
+const { copyImage, info, error, during, ClipboardFocusLost } = vi.hoisted(() => ({
+  ClipboardFocusLost: class extends Error {},
   copyImage: vi.fn(),
   info: vi.fn(),
   error: vi.fn(),
+  during: vi.fn((_message: string, work: () => Promise<unknown>) => work()),
 }));
-vi.mock('#lib/platform/clipboard.js', () => ({ copyImage }));
-vi.mock('#lib/ui/toasts.svelte.js', () => ({ toasts: { info, error } }));
+vi.mock('#lib/platform/clipboard.js', () => ({ copyImage, ClipboardFocusLost }));
+vi.mock('#lib/ui/toasts.svelte.js', () => ({ toasts: { info, error, during } }));
 
 import { MediaViewerActions } from './media-viewer-actions';
 
 const actions = new MediaViewerActions(
   () => ({ url: 'blob:image', item: undefined, fileName: 'image.png' }),
-  () => ({ copied: 'copied', copyFailed: 'failed', saved: 'saved', saveFailed: 'save failed' })
+  () => ({
+    copying: 'copying',
+    copied: 'copied',
+    copyFailed: 'failed',
+    copyInterrupted: 'interrupted',
+    saved: 'saved',
+    saveFailed: 'save failed',
+  })
 );
 beforeEach(() => {
   vi.clearAllMocks();
@@ -25,7 +34,10 @@ beforeEach(() => {
       )
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 test('copy success is shown only after the platform clipboard completes', async () => {
   const nativeCopy = Promise.withResolvers<undefined>();
@@ -47,4 +59,18 @@ test('platform clipboard failures show an error without reporting success', asyn
   await actions.copyImage();
   expect(error).toHaveBeenCalledWith('failed');
   expect(info).not.toHaveBeenCalled();
+});
+
+test('a copy dropped after losing focus says so', async () => {
+  copyImage.mockRejectedValueOnce(new ClipboardFocusLost('lost focus'));
+  await actions.copyImage();
+  expect(error).toHaveBeenCalledWith('interrupted');
+  expect(info).not.toHaveBeenCalled();
+});
+
+test('the copy runs under a busy toast', async () => {
+  copyImage.mockResolvedValueOnce(undefined);
+  await actions.copyImage();
+  expect(during).toHaveBeenCalledWith('copying', expect.any(Function));
+  expect(info).toHaveBeenCalledWith('copied');
 });

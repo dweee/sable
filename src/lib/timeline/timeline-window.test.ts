@@ -395,6 +395,28 @@ test('a keyboard viewport shrink keeps the latest row at the bottom during an ac
   );
 });
 
+test('a keyboard shrink during the bounce back from overscrolling past the end keeps following latest', async () => {
+  const { window, viewport, content, resizeViewport } = fixture();
+  await window.update(entries(1_000));
+  const end = viewport.scrollHeight - viewport.clientHeight;
+  viewport.scrollTop = end + 100;
+  viewport.dispatchEvent(new Event('scroll'));
+  viewport.scrollTop = end + 50;
+  viewport.dispatchEvent(new Event('scroll'));
+  resizeViewport(200);
+  viewport.scrollTop = end + 45;
+  viewport.dispatchEvent(new Event('scroll'));
+  viewport.scrollTop = end;
+  viewport.dispatchEvent(new Event('scroll'));
+  expect(window.state.pinned).toBe(true);
+
+  await vi.advanceTimersByTimeAsync(200);
+  expect(window.state.pinned).toBe(true);
+  expect(content.lastElementChild?.getBoundingClientRect().bottom).toBe(
+    viewport.getBoundingClientRect().bottom
+  );
+});
+
 test('backgrounding an interrupted touch settles queued updates without moving the reader', async () => {
   const { window, viewport, content } = fixture();
   await window.update(entries(100));
@@ -630,7 +652,7 @@ test.each(['update', 'resize'])(
 );
 
 test.each(['missing', 'removed', 'unrendered'])(
-  'a $0 jump target preserves the held gesture and queued update',
+  'a %s jump target preserves the held gesture and queued update',
   async (target) => {
     const { window, viewport, render, omitRow } = fixture();
     await window.update(entries(100));

@@ -32,7 +32,7 @@
     visibility: 'always',
     event_id: id,
     transaction_id: id,
-    send_state: { status: 'sent' },
+    send_state: null,
     sender: '@alice:matrix.org',
     sender_name: 'Alice',
     sender_avatar: null,
@@ -61,26 +61,7 @@
     collapsed: false,
     replyPersona: null,
     threadPersona: null,
-    roomId: '',
     highlighted: false,
-    onMatrixLink: noop,
-    onSenderProfile: noop,
-    onMentionUser: noop,
-    onRetrySend: noop,
-    onCancelSend: noop,
-    currentUserId: null,
-    onToggleReaction: noop,
-    onReply: noop,
-    onCancelContext: noop,
-    onOpenThread: noop,
-    onEdit: noop,
-    onDelete: noop,
-    onCopyLink: noop,
-    onMarkUnread: noop,
-    canRedactOwn: false,
-    canRedactOthers: false,
-    canPin: true,
-    encrypted: null,
     selected: false,
     editing: false,
     editor: undefined,
@@ -90,18 +71,10 @@
     timeAction: undefined,
     headerAction: undefined,
     alignOwn: true,
-    avatarsInHeaders: true,
-    members: [],
     onJumpToEvent: noop,
-    onOpenMedia: noop,
-    onVotePoll: noop,
-    onEndPoll: noop,
-    events: undefined,
-    onMenuOpenChange: noop,
     placeholder: false,
     placeholderCharacters: 35,
     overrideCosmetics: null,
-    onSwipeMembers: noop,
   };
 
   const withItem = (obj: object) => {
@@ -671,8 +644,8 @@
       filename="Big_Buck_Bunny_4K.webm"
       kind="video"
     />
-  </div></Story
->
+  </div>
+</Story>
 
 <Story name="File">
   {@render message({

@@ -1307,13 +1307,8 @@ impl SignedIn {
     }
 
     async fn put_room_catalog(&self, room: &Room, content: &Value) -> Result<(), RpcError> {
-        let raw = Raw::new(content)
-            .or_failed(self.core(), "personas")?
-            .cast_unchecked();
-        room.set_account_data_raw(CATALOG_V3.into(), raw)
+        self.put_room_account_data(room, CATALOG_V3, content, "personas")
             .await
-            .or_failed(self.core(), "personas")
-            .map(drop)
     }
 
     async fn set_room_default(&self, room: &Room, id: Option<&str>) -> Result<(), RpcError> {
@@ -1412,6 +1407,11 @@ impl SignedIn {
             account_rooms,
             disabled_rooms,
         })
+    }
+
+    pub(crate) async fn stored_personas(&self) -> Result<PersonaCatalogView, RpcError> {
+        self.catalog_view(&self.selection_documents(false).await?, false)
+            .await
     }
 
     pub(crate) async fn personas(&self) -> Result<PersonaCatalogView, RpcError> {

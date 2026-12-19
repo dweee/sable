@@ -40,17 +40,21 @@
   {#if onMention}
     <button
       class={[nameClass, 'name-button', 'sender-identity-name', { tinted: colors.tinted }]}
+      data-sable="sender-name"
       dir="auto"
       style:color={colors.tinted ? undefined : colors.nameColor}
       style:--name-color-on-light={colors.nameColorLight ?? undefined}
       style:--name-color-on-dark={colors.nameColorDark ?? undefined}
       type="button"
       aria-label={mentionLabel ?? i18n.t('timeline.mentionSender', { name: displayName })}
-      onclick={onMention}>{displayName}</button
+      onclick={onMention}
     >
+      {displayName}
+    </button>
   {:else if onProfile}
     <button
       class={[nameClass, 'name-button', 'sender-identity-name', { tinted: colors.tinted }]}
+      data-sable="sender-name"
       dir="auto"
       style:color={colors.tinted ? undefined : colors.nameColor}
       style:--name-color-on-light={colors.nameColorLight ?? undefined}
@@ -59,11 +63,14 @@
       aria-label={profileLabel ?? i18n.t('timeline.senderProfile', { name: displayName })}
       onclick={(event) => {
         onProfile(event.currentTarget);
-      }}>{displayName}</button
+      }}
     >
+      {displayName}
+    </button>
   {:else}
     <span
       class={[nameClass, 'sender-identity-name', { tinted: colors.tinted }]}
+      data-sable="sender-name"
       dir="auto"
       style:color={colors.tinted ? undefined : colors.nameColor}
       style:--name-color-on-light={colors.nameColorLight ?? undefined}
@@ -93,8 +100,8 @@
       />
     {/if}
     {#if accountName}
-      <span class="sender-identity-via"
-        >|
+      <span class="sender-identity-via">
+        |
         {#if onViaProfile}
           <button
             class="name-button"
@@ -102,8 +109,10 @@
             aria-label={i18n.t('timeline.viaAccount', { user: accountName })}
             onclick={(event) => {
               onViaProfile(event.currentTarget);
-            }}>{accountName}</button
+            }}
           >
+            {accountName}
+          </button>
         {:else}
           {accountName}
         {/if}

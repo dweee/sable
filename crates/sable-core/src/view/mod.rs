@@ -15,12 +15,16 @@ mod state;
 mod thread;
 
 pub use diff::map_diff;
-pub use directory::{public_room, room_preview_from_stripped_state, room_preview_view};
+pub use directory::{
+    public_room, room_preview_from_stripped_state, room_preview_from_summary, room_preview_view,
+};
 #[cfg(test)]
 pub(crate) use item::forged_state;
 pub(crate) use item::forged_state_event;
 pub(crate) use item::standalone_item;
-pub use item::{Highlights, LocalContent, aggregation_item, latest_edit_id, timeline_item};
+pub use item::{
+    Highlights, KnownHighlights, LocalContent, aggregation_item, latest_edit_id, timeline_item,
+};
 pub use member::{member_event_view, member_view, room_permissions, room_power_levels};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use room::room_avatar_url;
@@ -54,4 +58,4 @@ pub(crate) use thread::{reply_without_body, thread_reply};
 #[cfg(test)]
 pub(crate) use media::audio_metadata;
 #[cfg(test)]
-pub(crate) use room::{notifying_count, unread_counts};
+pub(crate) use room::{notifying_count, unread_count_is_partial, unread_counts};

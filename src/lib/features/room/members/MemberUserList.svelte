@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UsersIcon from 'phosphor-svelte/lib/UsersIcon';
   import type { Snippet } from 'svelte';
   import type { MemberView } from '#src/generated/protocol';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -40,14 +41,14 @@
     <header>
       <h2 class="title">{title}</h2>
       {#if onClose}
-        <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}
-          ><XIcon /></IconButton
-        >
+        <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}>
+          <XIcon />
+        </IconButton>
       {/if}
     </header>
   {/if}
   {#if userIds.length === 0}
-    <EmptyState title={emptyTitle} />
+    <EmptyState icon={UsersIcon} title={emptyTitle} />
   {:else}
     <ul class={{ flush: !showHeader }} {@attach scrollHint}>
       {#each userIds as userId (userId)}

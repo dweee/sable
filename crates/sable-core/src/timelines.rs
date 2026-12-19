@@ -137,12 +137,24 @@ pub(crate) async fn thread_root_of<Found: Future<Output = Option<Event>>>(
 }
 
 impl SignedIn {
-    /// Cached: a second subscriber would give the UI two streams for one room.
+    /// Left uncached when missing, so marking many rooms read doesn't evict the warm ones.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(
+            clippy::arc_with_non_send_sync,
+            reason = "matrix timelines are single-threaded on WASM"
+        )
+    )]
     pub(crate) async fn timeline(&self, room_id: &OwnedRoomId) -> Result<Arc<Timeline>, RpcError> {
         if let Some(cached) = self.state().timelines.lock().get(room_id) {
             return Ok(cached.timeline.clone());
         }
-        self.live_timeline(room_id, false).await
+        let room = self.room(room_id)?;
+        Ok(Arc::new(
+            build_room_timeline(&room, &TimelineFocusView::Live, false)
+                .await
+                .or_failed(self.core(), "build_timeline")?,
+        ))
     }
 
     /// The cache holds one live timeline per room, so a `hidden_events` that no
@@ -378,6 +390,15 @@ impl SignedIn {
     }
 }
 
+impl SignedIn {
+    /// Subscribing the room marks its members missing, so a reopen would refetch them.
+    pub(crate) fn fill_sender_profiles(&self, room: &Room, timeline: &Arc<Timeline>) {
+        if !self.members_recently_loaded(room.room_id()) {
+            fill_sender_profiles(room, timeline);
+        }
+    }
+}
+
 /// Every timeline asks, since the fetch only fills the profiles of the timeline it is called on.
 /// The SDK shares one request between the timelines of a room.
 pub(crate) fn fill_sender_profiles(room: &Room, timeline: &Arc<Timeline>) {
@@ -563,6 +584,11 @@ mod tests {
             (
                 "org.matrix.msc4310.rtc.decline",
                 r#"{"m.relates_to":{"rel_type":"m.reference","event_id":"$root"}}"#,
+                false,
+            ),
+            (
+                "io.element.call.reaction",
+                r#"{"m.relates_to":{"rel_type":"m.reference","event_id":"$root"},"emoji":"🎉","name":"party"}"#,
                 false,
             ),
         ];

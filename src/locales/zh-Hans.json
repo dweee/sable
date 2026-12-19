@@ -285,14 +285,12 @@
     "debugBackends": "后端",
     "debugEncrypted": "已加密",
     "debugModes": {
-      "legacy": "旧版（最旧成员）",
       "compatibility": "兼容（多 SFU）",
       "matrix_2": "Matrix 2.0（MSC4354 粘性）"
     },
     "debugReasons": {
       "requested": "在设置中请求",
       "sticky_only": "只能发送粘性事件",
-      "legacy_peer": "通话中有旧版对端",
       "sticky_peer": "通话中有 Matrix 2.0 对端",
       "fresh": "新通话"
     },
@@ -341,7 +339,6 @@
     "devDiagCopy": "复制诊断信息",
     "lobbyUnmarkSuggested": "取消标为推荐",
     "lobbyAddRooms": "添加房间",
-    "inviteConvertBody": "这是一条私聊，邀请某人会将其变为群组，且此操作无法撤销。",
     "settingsOpen": "房间设置",
     "menuSettings": "设置",
     "emojisLegacyRemoveConfirm": "移除旧副本？",
@@ -449,7 +446,7 @@
     "lobbyOpen": "打开",
     "lobbyMoveTo": "移动到",
     "lobbyOpenSubspace": "打开大厅",
-    "lobbySuggested": "已推荐",
+    "lobbySuggested": "推荐",
     "lobbyMarkSuggested": "标为推荐",
     "lobbyAddExistingRooms": "添加现有房间",
     "lobbyAddExistingSpaces": "添加现有空间",
@@ -466,7 +463,6 @@
     "pinsTitle": "置顶消息",
     "pinsUnreadable": "无法加载此消息。",
     "menuMarkUnread": "标为未读",
-    "inviteConvertConfirm": "转换并邀请",
     "jumpBody": "从某个时刻的第一条消息打开房间。",
     "jumpMissing": "该时刻及之后没有发送任何内容。",
     "inviteSendFailed": "无法发送邀请。",
@@ -1942,7 +1938,6 @@
     "captionPositionBelow": "下方",
     "captionPositionInline": "旁边",
     "captionPositionHidden": "隐藏",
-    "doubleTapReact": "双击以回应",
     "showRoleTooltip": "悬停时显示角色名称",
     "doubleTapReaction": "双击回应",
     "hideTypingIndicators": "隐藏正在输入指示器",
@@ -2151,7 +2146,6 @@
     "callMode": "通话模式",
     "callModeHint": "加入通话时使用的 MatrixRTC 成员身份格式。自动模式会跟随通话中已有的人。",
     "callModeAuto": "自动",
-    "callModeLegacy": "旧版",
     "callModeCompatibility": "兼容",
     "callModeMatrix2": "Matrix 2.0",
     "callCompatSticky": "粘性事件（MSC4354）",
@@ -2552,7 +2546,6 @@
     "developerPushRulesDeleteDescription": "家服务器将在所有客户端上停止应用此规则。",
     "needsServerFeature": "家服务器不支持",
     "messageSwipeAction": "左滑消息时",
-    "messageSwipeActionReply": "回复",
     "messageSwipeActionMembers": "打开成员列表",
     "showAllTimestamps": "在每条消息上显示时间",
     "emoticonToEmojiHint": "输入时将 <3 转换为 ❤️、将 :) 转换为 🙂。按退格键可撤销替换。",
@@ -2863,10 +2856,6 @@
       "gif": {
         "description": "搜索并发送 GIF",
         "usage": "/gif [搜索]"
-      },
-      "bugreport": {
-        "usage": "/bugreport",
-        "description": "打开缺陷报告表单"
       },
       "poke": {
         "usage": "/poke [@user:server]",

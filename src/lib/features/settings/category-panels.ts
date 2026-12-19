@@ -18,6 +18,7 @@ import FontSettings from '#lib/features/settings/FontSettings.svelte';
 import QuickCss from '#lib/features/settings/QuickCss.svelte';
 import LinkDeviceSetting from '#lib/features/settings/LinkDeviceSetting.svelte';
 import DoubleTapReaction from '#lib/features/settings/DoubleTapReaction.svelte';
+import TrustedLinkDomains from '#lib/features/settings/TrustedLinkDomains.svelte';
 import MatrixLinkHandler from '#lib/features/settings/MatrixLinkHandler.svelte';
 import MediaPreviewPrivacy from '#lib/features/settings/MediaPreviewPrivacy.svelte';
 import MentionNotifications from '#lib/features/notifications/MentionNotifications.svelte';
@@ -29,6 +30,7 @@ import NotificationKeywords from '#lib/features/settings/NotificationKeywords.sv
 import NotificationRoomModes from '#lib/features/notifications/NotificationRoomModes.svelte';
 import PersonaSettings from '#lib/features/settings/PersonaSettings.svelte';
 import PushGateway from '#lib/features/notifications/PushGateway.svelte';
+import EmailNotifications from '#lib/features/notifications/EmailNotifications.svelte';
 import PushersSettings from '#lib/features/notifications/PushersSettings.svelte';
 import SettingsFile from '#lib/features/settings/SettingsFile.svelte';
 import SettingsSyncStatus from '#lib/features/settings/SettingsSyncStatus.svelte';
@@ -44,7 +46,9 @@ import DeveloperSearchMetrics from '#lib/features/settings/DeveloperSearchMetric
 import SearchSharingStatus from '#lib/features/settings/SearchSharingStatus.svelte';
 import DeveloperSentry from '#lib/features/settings/DeveloperSentry.svelte';
 import PresenceSharingSettings from '#lib/features/settings/PresenceSharingSettings.svelte';
+import NotificationChimeSettings from '#lib/features/notifications/NotificationChimeSettings.svelte';
 import SoundVolumeSettings from '../call/SoundVolumeSettings.svelte';
+import CallReactionSoundSettings from '../call/CallReactionSoundSettings.svelte';
 
 export interface CategoryPanel extends SettingsPanelDefinition {
   component: Component;
@@ -59,6 +63,7 @@ export const panelComponents: Partial<Record<string, Component>> = {
   'composer-enter': ComposerEnterSetting,
   'composer-buttons': ComposerButtons,
   'double-tap-reaction': DoubleTapReaction,
+  'trusted-link-domains': TrustedLinkDomains,
   'matrix-link-handler': MatrixLinkHandler,
   'developer-search-metrics': DeveloperSearchMetrics,
   'search-sharing-status': SearchSharingStatus,
@@ -67,13 +72,16 @@ export const panelComponents: Partial<Record<string, Component>> = {
   'mention-notifications': MentionNotifications,
   'notification-keywords': NotificationKeywords,
   'notification-rooms': NotificationRoomModes,
+  'email-notifications': EmailNotifications,
   pushers: PushersSettings,
   'push-gateway': PushGateway,
   'notification-troubleshoot': NotificationTroubleshooter,
   'call-devices': CallDeviceSettings,
   'call-service': CallServiceSettings,
   'call-compat': CallCompatibilityDebug,
+  'notification-chime': NotificationChimeSettings,
   'sound-volumes': SoundVolumeSettings,
+  'call-reaction-sounds': CallReactionSoundSettings,
   'media-preview-privacy': MediaPreviewPrivacy,
   'presence-sharing': PresenceSharingSettings,
   'network-proxy': NetworkProxySettings,

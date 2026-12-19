@@ -9,6 +9,7 @@ export interface ComposerContext {
   eventId: string;
   timelineItemId?: string;
   sender?: string | null;
+  senderId?: string;
   silentReply?: boolean;
   body: string;
   html?: string | null;
@@ -17,7 +18,11 @@ export interface ComposerContext {
   persona?: PerMessageProfileView | null;
 }
 
+export function isPlainBody(html: string): boolean {
+  return html.trimStart().startsWith('<span data-plain-body');
+}
+
 export function formattedForEditing(html: string | null | undefined): string | null {
-  if (!html) return null;
-  return html.trimStart().startsWith('<span data-plain-body') ? null : html;
+  if (!html || isPlainBody(html)) return null;
+  return html;
 }

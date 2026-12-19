@@ -1,5 +1,6 @@
 import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
-import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
+import { afterOverlayPops, overlayBackDepth } from '#lib/platform/overlay-back.svelte.js';
+import { supportsKeyboardShortcuts } from '#lib/platform/os.js';
 import { resolve } from '$app/paths';
 import { page } from '$app/state';
 
@@ -48,11 +49,26 @@ export async function leaveRoomView(): Promise<void> {
 }
 
 export function backToRoomList(): void {
+  if (page.state.roomBack) {
+    history.back();
+    return;
+  }
   if (matchesAppLayout()) {
     void leaveRoomView();
     return;
   }
   setMobileDrawerOpen(true);
+}
+
+export function revealRoomListOnBack(): boolean {
+  const revealable =
+    !matchesAppLayout() &&
+    ROOM_PATH.test(page.url.pathname) &&
+    overlayBackDepth(page.state) === 0 &&
+    !page.state.settings &&
+    page.state.mobileDrawer !== 'open';
+  if (revealable) setMobileDrawerOpen(true);
+  return revealable;
 }
 
 export function setMobileDrawerOpen(open: boolean): void {
@@ -95,7 +111,13 @@ export function trackRouteFocus(): (href: string) => Promise<void> {
     const fromTree = from?.isConnected && from.closest(TREE_REGIONS);
     const to = navigation.to?.url;
     const shortcut = navigation.type === 'goto' && to?.href === composerNavigation?.href;
-    if (to && ROOM_PATH.test(to.pathname) && (fromTree || shortcut) && matchesAppLayout()) {
+    if (
+      to &&
+      ROOM_PATH.test(to.pathname) &&
+      (fromTree || shortcut) &&
+      matchesAppLayout() &&
+      supportsKeyboardShortcuts()
+    ) {
       const focusComposer = () => {
         if (
           (document.activeElement !== document.body && document.activeElement !== from) ||
@@ -271,7 +293,7 @@ export function searchInRoom(room: RoomListItemView | undefined, roomId: string)
   const target = scopedSearchPath('in', room, roomId);
 
   // eslint-disable-next-line svelte/no-navigation-without-resolve -- scopedSearchPath() resolves the route itself
-  goto(target).catch((error: unknown) => {
+  goto(target, { state: { roomBack: true } }).catch((error: unknown) => {
     console.debug('[sable room] search navigation failed', error);
   });
 }

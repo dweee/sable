@@ -11,6 +11,7 @@ mod auth;
 pub mod binding;
 mod bookmarks;
 mod bot_commands;
+mod bridge_badges_view;
 mod calendar;
 mod calls;
 mod cosmetics;
@@ -20,6 +21,7 @@ mod dehydrated_device;
 mod delayed_events;
 mod encryption_details;
 mod errors;
+mod event_lookup;
 mod gestures;
 pub use errors::CoreError;
 pub(crate) use errors::ResultExt;
@@ -38,7 +40,9 @@ mod link_previews;
 pub mod matrix_html;
 mod media;
 mod media_health;
+mod media_kind;
 mod member_look;
+mod member_view;
 mod messages;
 #[cfg(not(target_family = "wasm"))]
 pub mod network_proxy;
@@ -50,6 +54,7 @@ mod pack_edits;
 mod password_reset;
 mod personas;
 mod pin_marker;
+mod pin_view;
 pub mod polls;
 mod power_levels;
 mod presence;
@@ -76,11 +81,13 @@ mod room_widgets;
 mod rooms;
 mod routing;
 mod rtc;
+mod rules_view;
 mod scheduled;
 mod sealed_account_data;
 pub mod search;
 #[cfg(not(target_family = "wasm"))]
 pub mod secrets;
+pub mod served_media;
 pub mod session;
 mod settings;
 mod signed_in;
@@ -96,18 +103,22 @@ mod store_reads;
 mod subscriptions;
 mod supervisor;
 mod sync_support;
+mod task_list;
 mod tasks;
 #[cfg(test)]
 mod test_support;
 mod thread_receipts;
+mod thread_sidebar_view;
 mod timeline_overlay;
 mod timelines;
 pub mod tls;
 mod tunnel;
+mod upload_progress;
 mod usage_history;
 mod utd;
 mod verification;
 pub mod view;
+mod view_task;
 mod watchers;
 pub mod webpush;
 
@@ -203,6 +214,7 @@ pub struct Core {
     room_list_options: watch::Sender<protocol::RoomListOptionsView>,
     dm_spaces_changed: watch::Sender<()>,
     media_health: parking_lot::Mutex<media_health::MediaHealth>,
+    served_media: parking_lot::Mutex<served_media::Registry>,
     media_downloads: tokio::sync::Semaphore,
     tunnel: tunnel::Tunnel,
     accounts: Mutex<Option<AccountRegistry>>,
@@ -214,6 +226,7 @@ pub struct Core {
     session_step: parking_lot::Mutex<&'static str>,
     supervisor: supervisor::Supervisor,
     foreground_paginations: AtomicU32,
+    sync_fresh: AtomicBool,
 }
 
 struct CallSession {
@@ -301,6 +314,13 @@ pub(crate) struct SessionState {
     operations: std::sync::atomic::AtomicUsize,
     operations_done: tokio::sync::Notify,
     tasks_stopped: AtomicBool,
+    member_signals: tokio::sync::broadcast::Sender<member_view::MemberSignal>,
+    pin_signals: tokio::sync::broadcast::Sender<pin_view::PinSignal>,
+    rules_signals: tokio::sync::broadcast::Sender<rules_view::RulesSignal>,
+    bridge_badges_signals: tokio::sync::broadcast::Sender<bridge_badges_view::BridgeBadgesSignal>,
+    thread_sidebar_signals:
+        tokio::sync::broadcast::Sender<thread_sidebar_view::ThreadSidebarSignal>,
+    task_list: task_list::TaskList,
 }
 
 impl Default for SessionState {
@@ -354,6 +374,12 @@ impl Default for SessionState {
             operations: std::sync::atomic::AtomicUsize::new(0),
             operations_done: tokio::sync::Notify::new(),
             tasks_stopped: AtomicBool::new(false),
+            member_signals: tokio::sync::broadcast::channel(256).0,
+            pin_signals: tokio::sync::broadcast::channel(256).0,
+            rules_signals: tokio::sync::broadcast::channel(64).0,
+            bridge_badges_signals: tokio::sync::broadcast::channel(64).0,
+            thread_sidebar_signals: tokio::sync::broadcast::channel(256).0,
+            task_list: task_list::TaskList::default(),
         }
     }
 }
@@ -436,6 +462,7 @@ impl Core {
             activity: activity::Activity::new(),
             next_subscription: AtomicU32::new(1),
             foreground_paginations: AtomicU32::new(0),
+            sync_fresh: AtomicBool::new(false),
             next_log_id: AtomicU64::new(1),
             next_registration_attempt: AtomicU64::new(1),
             lifecycle: lifecycle::Lifecycle::new(),
@@ -450,6 +477,7 @@ impl Core {
             room_list_options: watch::Sender::new(protocol::RoomListOptionsView::default()),
             dm_spaces_changed: watch::Sender::new(()),
             media_health: parking_lot::Mutex::new(media_health::MediaHealth::default()),
+            served_media: parking_lot::Mutex::default(),
             media_downloads: tokio::sync::Semaphore::new(media::MAX_MEDIA_DOWNLOADS),
             tunnel: tunnel::Tunnel::new(),
             accounts: Mutex::new(None),
@@ -724,6 +752,18 @@ impl SignedIn {
         );
     }
 
+    pub(crate) fn on_event<Ev, Ctx, H>(&self, handler: H)
+    where
+        Ev: matrix_sdk::event_handler::SyncEvent
+            + serde::de::DeserializeOwned
+            + matrix_sdk::SendOutsideWasm
+            + 'static,
+        H: matrix_sdk::event_handler::EventHandler<Ev, Ctx>,
+    {
+        let handle = self.client().add_event_handler(handler);
+        self.track_session_handler(self.client(), handle);
+    }
+
     pub(crate) fn track_session_handler(
         &self,
         client: &matrix_sdk::Client,
@@ -830,6 +870,22 @@ impl SignedIn {
             .await
             .or_failed(self.core(), label)?;
 
+        Ok(())
+    }
+
+    pub(crate) async fn put_room_account_data(
+        &self,
+        room: &matrix_sdk::Room,
+        event_type: &str,
+        content: &impl serde::Serialize,
+        label: &str,
+    ) -> Result<(), RpcError> {
+        let raw = Raw::new(content)
+            .or_failed(self.core(), label)?
+            .cast_unchecked();
+        room.set_account_data_raw(event_type.into(), raw)
+            .await
+            .or_failed(self.core(), label)?;
         Ok(())
     }
 
@@ -1137,7 +1193,7 @@ mod tests {
                 ruma::api::error::UnknownTokenErrorData::new(),
             ))
             .unwrap();
-        session.watch_session_changes(receiver, 1);
+        session.watch_session_changes(receiver);
 
         assert_eq!(
             ended_reason(&mut events).await.as_deref(),
@@ -1158,7 +1214,7 @@ mod tests {
         changes
             .send(matrix_sdk::SessionChange::UnknownToken(data))
             .unwrap();
-        session.watch_session_changes(receiver, 1);
+        session.watch_session_changes(receiver);
 
         assert_eq!(
             ended_reason(&mut events).await.as_deref(),

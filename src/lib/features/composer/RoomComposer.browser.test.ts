@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { commands, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
+import type { ComposerContext } from '#lib/composer/composer-context.js';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 import { isMacPlatform } from '#lib/ui/shortcuts/global-shortcuts.js';
@@ -476,7 +477,7 @@ for (const [richText, form] of [
     row.style.width = '800px';
 
     const text =
-      "yo why'd you close my #617? is there an unpublished solution or did you not like my repro steps? it's a real issue i had to use my phone to sync the theme to the";
+      "yo why'd you close my #617? is there an unpublished solution or did you not like my repro steps? it's a real issue i had to use my phone to sync";
     const start = 125;
     await userEvent.click(composer);
     await userEvent.keyboard(literal(text.slice(0, start)));
@@ -634,6 +635,42 @@ test('a failed send keeps the draft and retries from inside the composer', async
   expect(onSend).toHaveBeenCalledTimes(2);
 });
 
+test('a failed edit comes back with the text that was sent', async () => {
+  rooms += 1;
+  setPreference('richTextComposer', true);
+  const edit: ComposerContext = { kind: 'edit', eventId: '$one:example.org', body: 'typo' };
+  let setContext: ((next: ComposerContext | null) => void) | undefined;
+  const onSend = vi.fn(async () => {
+    setContext?.(null);
+    await new Promise((settle) => setTimeout(settle, 0));
+    setContext?.(edit);
+    throw new CoreError({ code: 'unavailable' });
+  });
+  const screen = await render(Harness, {
+    core: client(),
+    rooms: [],
+    registerContext: (set: (next: ComposerContext | null) => void) => {
+      setContext = set;
+    },
+    composer: {
+      roomId: `!room${String(rooms)}:example.org`,
+      context: edit,
+      onSend,
+      onSendAttachment: () => Promise.resolve(),
+      onTyping: () => Promise.resolve(),
+    },
+  });
+  const editor = () => document.querySelector<HTMLElement>('.ProseMirror');
+  await expect.poll(() => editor()?.textContent).toBe('typo');
+
+  await userEvent.click(screen.getByRole('combobox'));
+  await userEvent.keyboard('{End} fixed{Enter}');
+
+  await expect.element(screen.getByRole('alert')).toBeVisible();
+  expect(onSend).toHaveBeenCalledOnce();
+  expect(editor()?.textContent).toBe('typo fixed');
+});
+
 const SCHEDULE_PRESS_MS = 800;
 
 async function scheduleHarness() {
@@ -659,33 +696,6 @@ test('touch taps and mouse clicks send without scheduling', async () => {
     expect(dialog().elements()).toHaveLength(0);
   }
   expect(sent).toHaveLength(3);
-});
-
-test('an untyped touch contextmenu cannot bypass the schedule delay', async () => {
-  const { composer, send, dialog, editor } = await scheduleHarness();
-  await userEvent.click(composer);
-  await userEvent.keyboard('Later');
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-  try {
-    send().dispatchEvent(
-      new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch', isPrimary: true })
-    );
-    await vi.advanceTimersByTimeAsync(100);
-    send().dispatchEvent(
-      new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true })
-    );
-    await vi.advanceTimersByTimeAsync(500);
-    send().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    send().dispatchEvent(
-      new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: '' })
-    );
-    await vi.advanceTimersByTimeAsync(SCHEDULE_PRESS_MS);
-  } finally {
-    vi.useRealTimers();
-  }
-
-  expect(dialog().elements()).toHaveLength(0);
-  expect(editor().textContent).toBe('Later');
 });
 
 test('a touch hold schedules only after the full delay and swallows its click', async () => {

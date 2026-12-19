@@ -4,6 +4,8 @@ import {
   type DeviceView,
   type EncryptionStatusView,
   type SearchCoverageView,
+  type TaskView,
+  type UploadsView,
   type AuthIntent,
   type LoginFlowsView,
   type LoginIdentifier,
@@ -27,6 +29,7 @@ import type { Transport } from '../../transport';
 import { CoreError, isCoreError } from '../../transport';
 import QuickLRU from 'quick-lru';
 import { on } from 'svelte/events';
+import { createSubscriber } from 'svelte/reactivity';
 import { deviceDisplayName, oauthClientName } from '#lib/deployment/policy.js';
 import {
   activateAccountConfiguration,
@@ -54,6 +57,7 @@ import {
   androidLocalNetworkUnasked,
   declineAndroidLocalNetwork,
   localNetworkDenied,
+  isLocalNetworkHost,
   LocalNetworkBlockedError,
 } from '#lib/platform/local-network.js';
 import { sleep } from '#lib/sleep.js';
@@ -75,6 +79,15 @@ const MAX_PROFILE_LOOKUPS = 24;
 const PROFILE_RATE_LIMIT_PAUSE_MS = 1000;
 const PROFILE_CHANGE_NOTIFY_MS = 500;
 const PROFILE_RETRY_AFTER_CAP_MS = 30_000;
+const PROFILE_LOOKUP_DELAY_MS = 300;
+const PROFILE_RETRY_DELAYS_MS = [3000, 10_000, 30_000];
+const SHOWN_PROFILE_MAX_AGE_MS = 2 * 60_000;
+
+interface ProfileWatcher {
+  subscribe: () => void;
+  update: () => void;
+  reload: () => void;
+}
 
 async function discoverBaseUrl(origin: URL): Promise<string | null> {
   try {
@@ -211,6 +224,9 @@ export class CoreClient {
   searchCoverageUnavailable = $state(false);
   /** Every device on this account, replaced whole on change. */
   deviceList = $state.raw<DeviceView[]>([]);
+  tasks = $state.raw<TaskView[]>([]);
+  /** Media uploads in flight across every room, `null` until the first change. */
+  uploads = $state.raw<UploadsView | null>(null);
   /** The homeserver's OAuth metadata: `undefined` until known, `null` when it has no OAuth. */
   oauthMetadata = $state.raw<OAuthMetadataView | null | undefined>(undefined);
   qrGrantSupported = $state(false);
@@ -226,6 +242,7 @@ export class CoreClient {
   private generation = 0;
   private encryptionEvents = 0;
   private deviceEvents = 0;
+  private taskEvents = 0;
   private readonly accountChannel =
     typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('sable-active-account');
   /* Nothing renders from these, and a reactive map would make every mounted
@@ -248,13 +265,14 @@ export class CoreClient {
     string,
     { accountId: string | null; error: unknown }
   >({ maxSize: MAX_PROFILE_CACHE_ENTRIES, maxAge: profileFailureRetryMs });
+  private readonly profileWatchers = new Map<string, ProfileWatcher>();
   private readonly profileChangeListeners = new Set<(userId: string) => void>();
   private readonly changedProfiles = new Set<string>();
   private profileChangeTimer: ReturnType<typeof setTimeout> | null = null;
   private localNetworkClearTimer: ReturnType<typeof setTimeout> | null = null;
   private offlineSpell = 0;
   private reachableOfflineSpells: number[] = [];
-  private pageProbe: { at: number; reachable: Promise<boolean> } | null = null;
+  private pageProbe: { spell: number; reachable: Promise<boolean> } | null = null;
   private profileLookups = 0;
   private readonly profileLookupQueue: {
     resolve: () => void;
@@ -343,7 +361,7 @@ export class CoreClient {
           homeserver: resolvedHomeserver,
           identifier,
           password,
-          device_display_name: deviceDisplayName(await prepareLoginConfiguration(homeserver)),
+          device_display_name: await deviceDisplayName(await prepareLoginConfiguration(homeserver)),
         })
         .catch((error: unknown) => blameLocalNetwork(error, resolvedHomeserver));
 
@@ -437,7 +455,7 @@ export class CoreClient {
         password,
         registration_email: registrationEmail,
         registration_token: registrationToken,
-        device_display_name: deviceDisplayName(await prepareLoginConfiguration(homeserver)),
+        device_display_name: await deviceDisplayName(await prepareLoginConfiguration(homeserver)),
       });
       if (result.state === 'complete') {
         await this.finishAuthentication(result.user_id);
@@ -583,7 +601,7 @@ export class CoreClient {
       const config = server ? await prepareLoginConfiguration(server) : loginConfiguration();
       const userId = await this.#rpcOn(transport).auth.completeSsoLogin({
         callback_url: callbackUrl,
-        device_display_name: deviceDisplayName(config),
+        device_display_name: await deviceDisplayName(config),
       });
 
       if (generation !== this.generation || transport !== this.transport) return;
@@ -605,6 +623,76 @@ export class CoreClient {
       (allowStale || cached.fetchedAt + profileCacheFreshMs > Date.now())
       ? cached.profile
       : null;
+  }
+
+  /** Reactive read for rendering: the cached profile, refreshed and retried while an effect reads it. */
+  profile(userId: string | null | undefined): ProfileView | null {
+    if (!userId) return null;
+    let watcher = this.profileWatchers.get(userId);
+    if (!watcher) {
+      const created: ProfileWatcher = {
+        subscribe: () => {},
+        update: () => {},
+        reload: () => {},
+      };
+      created.subscribe = createSubscriber((update) => {
+        created.update = update;
+        const stop = this.watchProfile(userId, created);
+        return () => {
+          stop();
+          if (this.profileWatchers.get(userId) === created) this.profileWatchers.delete(userId);
+        };
+      });
+      this.profileWatchers.set(userId, created);
+      watcher = created;
+    }
+    watcher.subscribe();
+    return this.cachedUserProfile(userId, true);
+  }
+
+  /** The profile of something the user just opened: refetched when older than two minutes. */
+  shownProfile(userId: string, urgent = false): Promise<ProfileView> {
+    return this.userProfile(userId, urgent, { maxAgeMs: SHOWN_PROFILE_MAX_AGE_MS });
+  }
+
+  private watchProfile(userId: string, watcher: ProfileWatcher): () => void {
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lookup: AbortController | null = null;
+    const stop = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      lookup?.abort();
+      lookup = null;
+    };
+    const fetchProfile = () => {
+      timer = null;
+      const controller = (lookup = new AbortController());
+      this.userProfile(userId, false, { signal: controller.signal }).then(
+        () => {
+          attempt = 0;
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          console.debug('[sable profile] profile unavailable', userId, error);
+          if (attempt >= PROFILE_RETRY_DELAYS_MS.length || isCoreError(error, 'not_found')) return;
+          timer = setTimeout(() => {
+            this.forgetProfileFailure(userId);
+            fetchProfile();
+          }, PROFILE_RETRY_DELAYS_MS[attempt++]);
+        }
+      );
+    };
+    watcher.reload = () => {
+      stop();
+      attempt = 0;
+      timer = setTimeout(fetchProfile, PROFILE_LOOKUP_DELAY_MS);
+    };
+    if (this.cachedUserProfile(userId) === null) watcher.reload();
+    return () => {
+      stop();
+      watcher.reload = () => {};
+    };
   }
 
   async userProfile(
@@ -638,6 +726,7 @@ export class CoreClient {
             profile,
             fetchedAt: Date.now(),
           });
+          this.profileWatchers.get(userId)?.update();
         }
         return profile;
       })
@@ -710,7 +799,8 @@ export class CoreClient {
   }
 
   private invalidateProfile(userId: string): void {
-    this.profileCache.delete(userId);
+    const cached = this.profileCache.get(userId);
+    if (cached) cached.fetchedAt = 0;
     this.profileFailures.delete(userId);
     this.profileRequests.delete(userId);
     this.changedProfiles.add(userId);
@@ -719,6 +809,7 @@ export class CoreClient {
       const changed = [...this.changedProfiles];
       this.changedProfiles.clear();
       for (const id of changed) {
+        this.profileWatchers.get(id)?.reload();
         for (const listener of this.profileChangeListeners) listener(id);
       }
     }, PROFILE_CHANGE_NOTIFY_MS);
@@ -1009,8 +1100,11 @@ export class CoreClient {
   subscribeEvents(onEvent: (event: CoreEvent) => void): () => void {
     return this.ensureTransport().subscribe((event) => {
       if (event.type === 'verification') {
-        const isTerminal = event.state.phase === 'done' || event.state.phase === 'cancelled';
-        if (!isTerminal || this.verification?.flowId === event.flow_id) {
+        const { phase } = event.state;
+        const current = this.verification?.flowId === event.flow_id;
+        if (phase === 'accepted_elsewhere') {
+          if (current) this.verification = null;
+        } else if (current || (phase !== 'done' && phase !== 'cancelled')) {
           this.verification = {
             userId: event.user_id,
             flowId: event.flow_id,
@@ -1047,6 +1141,8 @@ export class CoreClient {
     this.profileChangeTimer = null;
     this.relationsCache.clear();
     this.sync = null;
+    this.tasks = [];
+    this.uploads = null;
     this.crashed = null;
     this.unresponsive = false;
     this.encryption = null;
@@ -1088,11 +1184,18 @@ export class CoreClient {
       this.resetCachedState();
     }
     this.session = session;
-    if (changed) activateAccountConfiguration(session);
+    if (changed) {
+      activateAccountConfiguration(session);
+      for (const watcher of this.profileWatchers.values()) {
+        if (session) watcher.reload();
+        watcher.update();
+      }
+    }
     if (session) this.reauthenticationAccountId = null;
     if (changed && session) {
       void this.primeEncryptionStatus();
       void this.primeSyncStatus();
+      void this.primeTasks();
       void this.primeOAuthMetadata();
       void this.primeQrGrantSupport();
       void this.primeOwnProfile(session.user_id);
@@ -1242,6 +1345,20 @@ export class CoreClient {
     }
   }
 
+  /** A reloaded page would otherwise miss tasks the core listed before it. */
+  private async primeTasks(): Promise<void> {
+    const revision = this.accountRevision;
+    const reported = this.taskEvents;
+    try {
+      const tasks = await this.rpc.tasks.list();
+      if (revision === this.accountRevision && reported === this.taskEvents) {
+        this.tasks = tasks;
+      }
+    } catch (error) {
+      console.debug('[sable core] tasks unavailable', error);
+    }
+  }
+
   private async primeSyncStatus(): Promise<void> {
     const revision = this.accountRevision;
     try {
@@ -1333,10 +1450,12 @@ export class CoreClient {
   private async checkLocalNetwork(): Promise<void> {
     const session = this.session;
     if (!session) return;
+    const host = homeserverUrl(session.homeserver).hostname;
+    if (!isLocalNetworkHost(host)) return;
     const revision = this.accountRevision;
     const spell = this.offlineSpell;
     const blocked =
-      (await this.probeHomeserver(session.homeserver)) ||
+      (await this.probeHomeserver(session.homeserver, spell)) ||
       (navigator.onLine && (await localNetworkDenied()));
     if (!blocked) return;
     const now = Date.now();
@@ -1353,13 +1472,12 @@ export class CoreClient {
     ) {
       return;
     }
-    this.localNetworkBlocked = homeserverUrl(session.homeserver).hostname;
+    this.localNetworkBlocked = host;
   }
 
-  private probeHomeserver(homeserver: string): Promise<boolean> {
-    const now = Date.now();
-    if (this.pageProbe === null || now - this.pageProbe.at >= LOCAL_NETWORK_SETTLED_MS) {
-      this.pageProbe = { at: now, reachable: grantLocalNetworkAccess(homeserver) };
+  private probeHomeserver(homeserver: string, spell: number): Promise<boolean> {
+    if (this.pageProbe?.spell !== spell) {
+      this.pageProbe = { spell, reachable: grantLocalNetworkAccess(homeserver) };
     }
     return this.pageProbe.reachable;
   }
@@ -1391,6 +1509,13 @@ export class CoreClient {
       case 'devices_changed':
         this.deviceEvents += 1;
         this.deviceList = event.devices;
+        return;
+      case 'tasks_changed':
+        this.taskEvents += 1;
+        this.tasks = event.tasks;
+        return;
+      case 'uploads_changed':
+        this.uploads = event.uploads;
         return;
       case 'oauth_metadata':
         this.oauthMetadata = event.metadata;

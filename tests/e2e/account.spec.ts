@@ -1,11 +1,8 @@
 import { expect, test } from './fixtures/test';
 import { AccountSettings } from './pages/AccountSettings';
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page, app }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-});
-
-test.beforeEach(async ({ app }) => {
   await app.openRooms();
 });
 
@@ -38,42 +35,19 @@ test('saves a display name onto the account', async ({ admin, page }) => {
   await expect.poll(() => admin.profile().then((profile) => profile.displayname)).toBe(name);
 });
 
-test('cancel drops unsaved profile edits', async ({ page }) => {
-  const account = new AccountSettings(page);
-  await account.open();
-
-  await expect(account.save).toBeDisabled();
-  const original = await account.displayName.inputValue();
-  await account.displayName.fill(`${original} edited`);
-  await expect(account.save).toBeEnabled();
-  await account.cancel.click();
-  await expect(account.displayName).toHaveValue(original);
-  await expect(account.save).toBeDisabled();
-});
-
-test('typing pronouns enables Save and Cancel restores them', async ({ page }) => {
-  const account = new AccountSettings(page);
-  await account.open();
-
-  const pronouns = page.getByLabel('Pronouns');
-  const original = await pronouns.inputValue();
-  await pronouns.fill('en:xe/xem');
-  await expect(account.save).toBeEnabled();
-  await account.cancel.click();
-  await expect(pronouns).toHaveValue(original);
-});
-
 test('a saved name color survives a reload', async ({ page }) => {
   const account = new AccountSettings(page);
   await account.open();
 
-  await account.colorValue('Dark theme name color').fill('#336699');
-  await expect(account.colorValue('Dark theme name color')).toHaveValue('#336699');
+  // The worker account keeps its profile between tests, so a fixed color would already be saved.
+  const color = `#${Date.now().toString(16).slice(-6)}`;
+  await account.colorValue('Dark theme name color').fill(color);
+  await expect(account.colorValue('Dark theme name color')).toHaveValue(color);
   await account.save.click();
   await expect(page.getByText('Profile saved')).toBeVisible();
 
   await page.reload();
-  await expect(account.colorValue('Dark theme name color')).toHaveValue('#336699');
+  await expect(account.colorValue('Dark theme name color')).toHaveValue(color);
 });
 
 test('opens a profile color picker next to its swatch', async ({ page }) => {

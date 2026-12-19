@@ -84,6 +84,13 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
   timeline: [
     { id: 'double-tap-reaction', section: 'gestures', supported: supportsTouch },
     {
+      id: 'trusted-link-domains',
+      section: 'messages',
+      targets: targets([
+        ['trusted-link-domains', 'settings.trustedLinkDomains', 'settings.trustedLinkDomainsHint'],
+      ]),
+    },
+    {
       id: 'matrix-link-handler',
       section: 'messages',
       supported: handlesMatrixLinksInBrowser,
@@ -94,6 +101,21 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
   ],
   notifications: [
     { id: 'notification-permission', section: 'alerts', start: true },
+    {
+      id: 'notification-chime',
+      section: 'sounds',
+      supported: () => !isNativeMobile(),
+      targets: targets([
+        ['notification-chime', 'settings.notificationChime', 'settings.notificationChimeHint'],
+      ]),
+    },
+    {
+      id: 'call-reaction-sounds',
+      section: 'sounds',
+      targets: targets([
+        ['call-reaction-sounds', 'settings.callReactionSounds', 'settings.callReactionSoundsHint'],
+      ]),
+    },
     {
       id: 'sound-volumes',
       section: 'volumes',
@@ -109,6 +131,7 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
         ['sound-volume-screenshare_stop', 'sounds.screenshare_stop'],
         ['sound-volume-call_join', 'sounds.call_join'],
         ['sound-volume-call_leave', 'sounds.call_leave'],
+        ['sound-volume-reaction_generic', 'sounds.call_reaction'],
         ['sound-volume-incoming_call', 'sounds.incoming_call'],
         ['sound-volume-outgoing_call', 'sounds.outgoing_call'],
       ]),
@@ -171,6 +194,12 @@ export const settingsPanels: Record<string, SettingsPanelDefinition[]> = {
       id: 'notification-rooms',
       targets: targets([
         ['notification-rooms', 'settings.notificationRooms', 'settings.notificationRoomsHint'],
+      ]),
+    },
+    {
+      id: 'email-notifications',
+      targets: targets([
+        ['email-notifications', 'settings.emailNotifications', 'settings.emailNotificationsHint'],
       ]),
     },
     { id: 'pushers', targets: targets([['pushers-heading', 'settings.pushers']]) },

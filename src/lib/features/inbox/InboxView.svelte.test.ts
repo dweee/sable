@@ -2,7 +2,7 @@
 
 import { render, screen } from '@testing-library/svelte';
 import { userEvent } from '@testing-library/user-event';
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { RoomPermissionsView, RoomListItemView } from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 
@@ -68,6 +68,10 @@ beforeEach(() => {
   goto.mockClear();
   visit('/inbox');
   roomList.rooms = [room];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 test('switches between notifications, invites and actionable join requests', async () => {
@@ -153,8 +157,11 @@ test('a room behind the badge with nothing in the feed still gets a row', async 
       notification: { room: null, default: 'all' },
     }),
   ];
-  Object.assign(roomList, {
-    badgeUnreadFor: () => ({ unread: 2, notifying: 2, highlight: 0, marked: false }),
+  vi.spyOn(roomList, 'badgeUnreadFor').mockReturnValue({
+    unread: 2,
+    notifying: 2,
+    highlight: 0,
+    marked: false,
   });
   render(InboxView);
   const user = userEvent.setup();
@@ -168,4 +175,21 @@ test('a room behind the badge with nothing in the feed still gets a row', async 
     subscription: null,
     fully_read: true,
   });
+});
+
+test('picking a filter keeps it in the URL', async () => {
+  render(InboxView);
+  const user = userEvent.setup();
+
+  await user.click(screen.getByRole('button', { name: 'Mentions' }));
+  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=mentions', { replace: true, reset: false });
+
+  await user.click(screen.getByRole('button', { name: 'DMs' }));
+  expect(goto).toHaveBeenLastCalledWith('/inbox?filter=direct', { replace: true, reset: false });
+});
+
+test('a filter with nothing in it says so', async () => {
+  visit('/inbox?filter=direct');
+  render(InboxView);
+  expect(await screen.findByText('No unread DMs.')).toBeInTheDocument();
 });

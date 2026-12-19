@@ -56,6 +56,7 @@ android {
             "nightly" -> "moe.sable.next.nightly"
             else -> "moe.sable.client"
         }
+        resValue("string", "shortcut_target_package", applicationId!!)
 
         val appName = when (buildFlavor) {
             "stable" -> "Sable"
@@ -92,6 +93,7 @@ android {
     buildTypes {
         getByName("debug") {
             applicationIdSuffix = ".debug"
+            resValue("string", "shortcut_target_package", "${defaultConfig.applicationId}.debug")
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true

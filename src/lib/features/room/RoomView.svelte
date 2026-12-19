@@ -22,11 +22,7 @@
   import { memberName } from './members/members.js';
   import { provideRoomMemberNames } from './members/room-member-names.js';
   import { notifiedRelation } from './messages/notified-relation.js';
-  import {
-    latestPinChange,
-    PinnedEvents,
-    providePinnedEvents,
-  } from './timeline/pinned-events.svelte.js';
+  import { PinnedEvents, providePinnedEvents } from './timeline/pinned-events.svelte.js';
   import { useBookmarks } from '#lib/rooms/bookmarks.svelte.js';
   import type ConversationComposer from './conversation/ConversationComposer.svelte';
   import RoomComposerArea from './RoomComposerArea.svelte';
@@ -45,7 +41,11 @@
   } from '#lib/rooms/permalink.js';
   import { backToRoomList, searchInRoom, trackRoomEntry } from './room-navigation.js';
   import { isPublicRoom } from '#lib/rooms/public-room.js';
-  import { findRoomByPathId, useRoomList } from '#lib/rooms/room-list.svelte.js';
+  import {
+    findRoomByPathId,
+    roomPathParamFromId,
+    useRoomList,
+  } from '#lib/rooms/room-list.svelte.js';
   import { useJoinRequests } from '#lib/rooms/join-requests.svelte.js';
   import { ThreadRoots } from '#lib/rooms/thread-roots.svelte.js';
   import { useThreadSidebar } from '#lib/features/sidebar/thread-sidebar.svelte.js';
@@ -103,7 +103,6 @@
   import RoomSidePanels from './RoomSidePanels.svelte';
   import RoomDialogs from './RoomDialogs.svelte';
   import { offersCall, RoomCallSupport } from './room-call-support.svelte.js';
-  import { refreshRoomMembers } from './room-member-refresh.svelte.js';
   import { mediaViewerState } from '#lib/ui/media/media-viewer-state.svelte.js';
   import RoomDetailsPanel from './RoomDetailsPanel.svelte';
 
@@ -128,7 +127,7 @@
   const timelineOwner = Symbol('room-view');
   const activeTimeline = activeRoomTimeline(core);
   const timeline = activeTimeline.timeline;
-  const memberLoader = new RoomMemberLoader();
+  const memberLoader = new RoomMemberLoader(core, () => resolvedRoomId);
   const call = useCallSession();
   let prescreenMedia = $derived<CallMedia>({
     microphone: !preferences.callMicrophoneMuted,
@@ -154,7 +153,10 @@
     encrypted: () => resolvedRoom?.encrypted ?? null,
     publicRoom: () => resolvedRoom?.join_rule === 'public',
     canRedactOwn: () => roomSession.permissions?.can_redact_own ?? true,
-    beforeSend: () => timelineList?.resumeLive() ?? resumeLive(),
+    beforeSend: () =>
+      preferences.jumpToLatestOnSend
+        ? (timelineList?.resumeLive() ?? resumeLive())
+        : Promise.resolve(),
     afterSend: (id) => donateSentMessage(core, roomList.byId(id)),
   });
   let settingsOpen = $state(false);
@@ -171,8 +173,6 @@
 
   const callSupport = new RoomCallSupport(core, () => resolvedRoomId);
 
-  let pinRevision = $derived(latestPinChange(timeline.items));
-
   const pinnedEvents = new PinnedEvents(core.rpc.timeline);
   const roomSession = new RoomSession(core.rpc, pinnedEvents, roomPermissionsFor(core));
   providePinnedEvents(pinnedEvents);
@@ -186,18 +186,10 @@
     roomSession
   );
 
-  $effect(() => {
-    if (pinRevision === null) return;
-    const target = resolvedRoomId;
-    if (target) void pinnedEvents.load(target);
-  });
-
-  const roomPins = new RoomPins(core.rpc.timeline, useEventItems());
+  const roomPins = new RoomPins(core, useEventItems(), () => resolvedRoomId);
   provideRoomPins(roomPins);
   $effect(() => {
-    void pinRevision;
-    const target = resolvedRoomId;
-    if (target) void roomPins.refresh(target);
+    if (roomPins.roomId !== null) pinnedEvents.set(roomPins.roomId, roomPins.pinnedIds);
   });
 
   const bookmarks = useBookmarks();
@@ -224,15 +216,12 @@
   $effect(() => {
     const target = resolvedRoomId;
     const roots = threads.items;
-    if (threads.activeRoomId !== target) return;
-    untrack(() => threadSidebar?.remember(target, roots));
-  });
-
-  $effect(() => {
-    const target = resolvedRoomId;
     const activity = threads.activity;
     if (threads.activeRoomId !== target) return;
-    untrack(() => threadSidebar?.publishUnread(target, activity));
+    untrack(() => {
+      threadSidebar?.remember(target, roots);
+      threadSidebar?.publishUnread(target, activity);
+    });
   });
 
   let threadEventId = $state<string | null>(null);
@@ -264,11 +253,10 @@
 
   $effect(() => {
     void resolvedRoomId;
-    memberLoader.reset();
     untrack(() => conversation.followRoom());
     conversation.forgetRequestedDetails();
     receiptsOpen = false;
-    panels.reset();
+    panels.reset(untrack(() => desktop));
     threadEventId = null;
     openedLinkedThread = null;
     handledLinkedThread = null;
@@ -325,6 +313,12 @@
     }
   });
 
+  function notifiedEventRelation(room: string, event: string) {
+    return core.rpc.timeline
+      .eventSource({ room_id: room, event_id: event, include_original: false })
+      .then(({ source }) => notifiedRelation(source));
+  }
+
   let permalinkTarget = $state<{
     roomId: string;
     eventId: string;
@@ -336,11 +330,9 @@
     const targetRoomId = resolvedRoomId;
     if (targetEventId === null || linkedThread !== null) return;
     let active = true;
-    void core.rpc.timeline
-      .eventSource({ room_id: targetRoomId, event_id: targetEventId, include_original: false })
-      .then(({ source }) => {
+    void notifiedEventRelation(targetRoomId, targetEventId)
+      .then((relation) => {
         if (!active) return;
-        const relation = notifiedRelation(source);
         const rootEventId = relation?.thread ? relation.eventId : null;
         permalinkTarget = { roomId: targetRoomId, eventId: targetEventId, rootEventId };
         if (rootEventId !== null) openThread(rootEventId, targetEventId);
@@ -368,10 +360,8 @@
     const target = resolvedRoomId;
     if (eventId === null) return;
     let active = true;
-    core.rpc.timeline
-      .eventSource({ room_id: target, event_id: eventId, include_original: false })
-      .then(({ source }) => {
-        const relation = notifiedRelation(source);
+    notifiedEventRelation(target, eventId)
+      .then((relation) => {
         if (!active || relation === null) return;
         notifiedTarget = { eventId, target: relation.eventId };
         if (relation.thread) openThread(relation.eventId, eventId);
@@ -410,6 +400,7 @@
   });
 
   const rules = new RoomRules(core.rpc);
+  rules.follow(core, () => resolvedRoomId);
   provideRoomRulesOpener(() => {
     if (rules.view) rules.open = true;
   });
@@ -432,8 +423,7 @@
   );
 
   let composerMounted = $state(false);
-  $effect(() => {
-    if (composerMounted) return;
+  onMount(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       timer = setTimeout(() => {
@@ -479,17 +469,6 @@
     if (!source || source === resolvedRoomId) return null;
     return roomList.byId(source)?.name ?? source;
   });
-  let online = $derived(core.sync?.state === 'live');
-
-  $effect(() => {
-    const target = resolvedRoomId;
-    if (!target) return;
-    void rules.load(target);
-    return core.subscribeEvents((event) => {
-      if (event.type === 'room_rules_changed') void rules.load(target);
-    });
-  });
-
   $effect(() => {
     const target = resolvedRoomId;
     if (!target) return;
@@ -500,10 +479,6 @@
       });
       callSupport.refresh();
     });
-  });
-
-  $effect(() => {
-    if (online) rules.retry();
   });
 
   $effect(() => {
@@ -618,10 +593,6 @@
     )
   );
 
-  $effect(() => {
-    if (desktop && panels.desktopMembersOpen) void loadMembers();
-  });
-
   // The SDK loads a replied-to event lazily, so a reply preview stays blank
   // until it is asked for.
   $effect(() => {
@@ -689,20 +660,10 @@
         )
       );
     }
-    void untrack(() => loadMembers());
   });
 
-  async function loadMembers(): Promise<void> {
-    const activeRoomId = resolvedRoomId;
-    await memberLoader.load(activeRoomId, (roomId) =>
-      core.rpc.members.list({ room_id: roomId, memberships: [] })
-    );
-  }
-
-  refreshRoomMembers(core, memberLoader, () => resolvedRoomId);
-
   function toggleMembers(): void {
-    if (panels.toggleMembers(desktop)) void loadMembers();
+    panels.toggleMembers(desktop);
   }
 
   $effect(() => {
@@ -742,7 +703,6 @@
     if (pmp) {
       memberProfile.showPmp(userId, anchor, pmp);
     } else {
-      void loadMembers();
       void memberProfile.show(userId, anchor);
     }
   }
@@ -769,7 +729,8 @@
       link.room_id,
       fromHome,
       link.kind === 'event' ? link.event_id : null,
-      via
+      via,
+      page.params.spaceId ? roomPathParamFromId(page.params.spaceId) : null
     );
     if (link.kind === 'event' && target === `${page.url.pathname}${page.url.search}`) {
       jumpToEvent(link.event_id);
@@ -890,7 +851,7 @@
   }
 
   function toggleThreads(): void {
-    panels.toggleThreads();
+    panels.toggleThreads(false);
   }
 
   function toggleAttachments(): void {
@@ -1078,7 +1039,7 @@
     roomId={resolvedRoomId}
     {roomName}
     {roomAvatar}
-    topic={roomTopic}
+    topic={resolvedRoom?.topic_preview ?? null}
     encrypted={resolvedRoom?.encrypted ?? null}
     publicRoom={resolvedRoom ? isPublicRoom(resolvedRoom, roomList.rooms) : false}
     presence={dmPresence?.presence ?? null}
@@ -1146,6 +1107,7 @@
 
 <main
   class="room-view"
+  data-sable="room-view"
   aria-label={i18n.t('timeline.label')}
   data-inset-owner={voiceView ? 'top' : 'top bottom'}
 >
@@ -1300,9 +1262,6 @@
     pmp={memberProfile.pmp}
     failed={memberProfile.failed}
     onMatrixLink={handleProfileLink}
-    onPowerLevelChange={(target, userId, level) => {
-      memberLoader.setPowerLevel(target, userId, level);
-    }}
     onOpenMainAccount={() => {
       if (memberProfile.userId && memberProfile.anchor) {
         openProfile(memberProfile.userId, memberProfile.anchor);

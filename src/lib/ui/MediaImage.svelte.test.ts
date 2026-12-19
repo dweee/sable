@@ -27,6 +27,7 @@ afterEach(() => {
   preferences.pixelatedImages = 'never';
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const user = userEvent.setup({ delay: null });
@@ -244,6 +245,17 @@ test('does not re-request media that the homeserver cannot provide', async () =>
   await flushed();
 
   expect(core.fetchMedia).toHaveBeenCalledTimes(1);
+});
+
+test('an empty source shows the placeholder without fetching', async () => {
+  core.fetchMedia.mockRejectedValue(new Error('media unavailable'));
+  render(MediaImage, { props: { source: '', alt: '', width: 56, height: 56, original: true } });
+
+  await settle();
+
+  expect(core.fetchMedia).not.toHaveBeenCalled();
+  expect(document.querySelector('.media-image-placeholder')).not.toBeNull();
+  expect(document.querySelector('.media-image-unavailable')).toBeNull();
 });
 
 test('shows an unavailable state instead of a blank image', async () => {
@@ -763,6 +775,7 @@ test('keeps the GIF on screen until the decoder has painted a frame', async () =
 test.each(['image/gif', 'image/webp', 'image/apng', 'image/avif'])(
   'steps %s frames and stops on the current frame',
   async (mime) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     preferences.autoplayGifs = false;
     core.fetchMedia.mockResolvedValue(new Uint8Array(new ArrayBuffer()));
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stepped');
@@ -816,7 +829,7 @@ test.each(['image/gif', 'image/webp', 'image/apng', 'image/avif'])(
 
     await user.click(screen.getByRole('button', { name: 'Stop animation' }));
     const stopped = decoded.length;
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await vi.advanceTimersByTimeAsync(120);
     expect(decoded.length).toBe(stopped);
     expect(document.querySelector('.play-gif')).not.toBeNull();
   }
@@ -1398,6 +1411,7 @@ test('keeps animating while the window is inactive when the preference is off', 
 
 test('a GIF played by hand holds its frame while the window is inactive', async () => {
   preferences.autoplayGifs = false;
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   preferences.pauseAnimationsWhenInactive = true;
   let focused = true;
   vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
@@ -1442,9 +1456,9 @@ test('a GIF played by hand holds its frame while the window is inactive', async 
   focused = false;
   window.dispatchEvent(new Event('blur'));
   await flushed();
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  await vi.advanceTimersByTimeAsync(40);
   const held = decoded.length;
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await vi.advanceTimersByTimeAsync(120);
   expect(decoded.length).toBe(held);
 
   focused = true;
@@ -1523,6 +1537,16 @@ test('a frozen image that is not animated keeps its source', async () => {
 
   expect(image()?.getAttribute('src')).toBe('blob:mxc://example.org/static-avatar');
   expect(vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')).not.toHaveBeenCalled();
+});
+
+test('a hidden animated image holds a still frame', async () => {
+  const { image } = await mountLoadedEmote('mxc://example.org/hidden-gif', {
+    spoilerHidden: true,
+  });
+
+  await vi.waitFor(() => {
+    expect(image()?.getAttribute('src')).toBe(STILL);
+  });
 });
 
 test('an emoticon keeps animating when stickers and emoji autoplay', async () => {

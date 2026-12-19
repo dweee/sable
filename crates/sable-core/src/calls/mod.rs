@@ -5,6 +5,7 @@ mod invites;
 mod keys;
 mod membership;
 mod notify;
+mod reactions;
 pub(crate) use invite_service::validate_invite;
 
 pub(crate) struct ValidatedInvite {
@@ -26,7 +27,9 @@ pub(crate) mod sticky;
 
 use crate::api::calls::DeclineParams;
 use crate::api::calls::SupportParams;
-use crate::api::calls::{SetDeafenedParams, SetScreenSharingParams};
+use crate::api::calls::{
+    OwnKeyInUseParams, SendReactionParams, SetDeafenedParams, SetScreenSharingParams,
+};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -128,19 +131,18 @@ async fn stable_transports(client: &Client) -> Vec<String> {
 const HANGUP_DELAY: Duration = Duration::from_secs(20);
 const HANGUP_POSTPONE_INTERVAL: Duration = Duration::from_secs(5);
 
-pub(crate) struct DelayState {
-    id: Option<String>,
-    active: bool,
-    lost: bool,
+pub(crate) enum DelayState {
+    Armed(String),
+    Unscheduled,
+    Lost,
+    Left,
 }
 
 impl DelayState {
     fn shared(id: Option<String>) -> Arc<tokio::sync::Mutex<Self>> {
-        Arc::new(tokio::sync::Mutex::new(Self {
-            id,
-            active: true,
-            lost: false,
-        }))
+        Arc::new(tokio::sync::Mutex::new(
+            id.map_or(Self::Unscheduled, Self::Armed),
+        ))
     }
 }
 const HANGUP_RETRY_BACKOFF: Duration = Duration::from_secs(1);
@@ -397,21 +399,31 @@ impl OpenSlot {
     }
 }
 
+pub(super) enum SlotBlocked {
+    Unsupported,
+    Unknown,
+    NotAllowed,
+    Send(matrix_sdk::Error),
+}
+
 pub(super) async fn ensure_open_slot(
     room: &Room,
     encrypted: bool,
     wire: membership::RtcWire,
-) -> bool {
+) -> Result<(), SlotBlocked> {
     let lookup = look_up_slot(room, encrypted, wire).await;
     if lookup.open {
-        return true;
+        return Ok(());
     }
-    if lookup.unsupported || lookup.unknown {
-        return false;
+    if lookup.unsupported {
+        return Err(SlotBlocked::Unsupported);
+    }
+    if lookup.unknown {
+        return Err(SlotBlocked::Unknown);
     }
     let client = room.client();
     let Some(user_id) = client.user_id() else {
-        return false;
+        return Err(SlotBlocked::NotAllowed);
     };
     let event_type = if wire == membership::RtcWire::Stable {
         "m.rtc.slot"
@@ -423,19 +435,19 @@ pub(super) async fn ensure_open_slot(
         .await
         .user_can_send_state(user_id, event_type.into())
     {
-        return false;
+        return Err(SlotBlocked::NotAllowed);
     }
     let mut slot = OpenSlot::new(encrypted);
     if encrypted && wire == membership::RtcWire::Stable {
         slot.encryption = Some(SlotEncryption::StablePerMember);
     }
     let Ok(raw) = Raw::new(&slot) else {
-        return false;
+        return Err(SlotBlocked::Unsupported);
     };
     room.send_state_event_raw(event_type, wire.slot(), raw.cast_unchecked())
         .await
-        .inspect_err(|error| tracing::warn!(?error, "could not open the call slot"))
-        .is_ok()
+        .map(|_| ())
+        .map_err(SlotBlocked::Send)
 }
 
 const fn can_join_call(state_allowed: bool, sticky_available: bool, message_allowed: bool) -> bool {
@@ -574,6 +586,10 @@ impl Core {
         match error {
             ProvisionError::NotLoggedIn => RpcCode::NotLoggedIn.into(),
             ProvisionError::Unreachable | ProvisionError::OpenIdUnavailable => {
+                tracing::warn!(service_url, "{error}");
+                RpcCode::Unavailable.into()
+            }
+            ProvisionError::Refused(status) if *status == 429 || *status >= 500 => {
                 tracing::warn!(service_url, "{error}");
                 RpcCode::Unavailable.into()
             }
@@ -784,10 +800,20 @@ impl SignedIn {
                 own.wire,
             )
             .await
+            .inspect_err(|blocked| {
+                if let SlotBlocked::Send(error) = blocked {
+                    tracing::warn!(?error, "could not open the call slot");
+                }
+            })
+            .is_ok()
         {
             let content = invites::content(slot, direct, &users, membership_event_id.as_str());
             let mut current = invites::Invitations::default();
             current.slots.insert(slot.to_owned(), true);
+            for event in invite_service::cached_state(room, "org.matrix.msc3401.call.member").await
+            {
+                current.apply(&event, crate::now_ms(), false);
+            }
             for event in sticky::live_events(room) {
                 let event = event.into_value();
                 let allowed = event["sender"]
@@ -881,7 +907,10 @@ impl SignedIn {
             return;
         };
         let duration = duration.clamp(invites::STICKY_MS, 3_600_000);
-        let content = serde_json::json!({"msc4354_sticky_key": own.wire.slot()});
+        let content = serde_json::json!({
+            "msc4354_sticky_key": own.wire.slot(),
+            "sticky_key": own.wire.slot(),
+        });
         if let Err(error) = room
             .send_raw(notify::NOTIFICATION_EVENT_TYPE, content)
             .with_sticky_duration(Duration::from_millis(duration))
@@ -938,6 +967,7 @@ impl SignedIn {
                 "m.relates_to": {"rel_type": "m.reference", "event_id": event_id},
                 "m.mentions": {},
                 "msc4354_sticky_key": invite.id,
+                "sticky_key": invite.id,
             });
             let sticky_duration = value
                 .get("sticky")
@@ -1010,6 +1040,55 @@ impl SignedIn {
         .await
     }
 
+    pub(crate) async fn send_call_reaction(
+        &self,
+        SendReactionParams {
+            session,
+            emoji,
+            name,
+            sound,
+        }: SendReactionParams,
+    ) -> Result<(), RpcError> {
+        let (room_id, state) = {
+            let calls = self.state().calls.lock().await;
+            let call = calls.get(&session).ok_or(RpcCode::UnknownCall)?;
+            (call.room_id.clone(), call.state.clone())
+        };
+        let event_id = state.lock().own_member().event_id.ok_or_else(|| {
+            self.core()
+                .failed("send_call_reaction", "no own call membership event")
+        })?;
+        let content = reactions::CallReactionEventContent {
+            relates_to: ruma::events::relation::Reference::new(event_id),
+            emoji,
+            name,
+            sound,
+        };
+        let content =
+            serde_json::to_value(&content).or_failed(self.core(), "send_call_reaction")?;
+        self.room(&room_id)?
+            .send_raw("io.element.call.reaction", content)
+            .await
+            .or_failed(self.core(), "send_call_reaction")?;
+        Ok(())
+    }
+
+    pub(crate) async fn confirm_own_call_key(
+        &self,
+        OwnKeyInUseParams { session, key_index }: OwnKeyInUseParams,
+    ) -> Result<(), RpcError> {
+        let state = {
+            let calls = self.state().calls.lock().await;
+            calls
+                .get(&session)
+                .ok_or(RpcCode::UnknownCall)?
+                .state
+                .clone()
+        };
+        runtime::confirm_own_key(&state, key_index).await;
+        Ok(())
+    }
+
     async fn set_call_flag(
         &self,
         session: CallSessionId,
@@ -1047,10 +1126,10 @@ impl SignedIn {
         if let Ok(room) = self.room(&call.room_id) {
             self.withdraw_call_invite(&room, &own, slot_closed).await;
         }
-        let delay_id = {
-            let mut delay = call.delay_id.lock().await;
-            delay.active = false;
-            delay.id.take()
+        let previous = std::mem::replace(&mut *call.delay_id.lock().await, DelayState::Left);
+        let delay_id = match previous {
+            DelayState::Armed(id) => Some(id),
+            _ => None,
         };
         let Some(delay_id) = delay_id else {
             return self.send_left_membership(call, slot_closed).await;
@@ -1187,19 +1266,15 @@ impl SignedIn {
         spawn(async move {
             loop {
                 matrix_sdk::sleep::sleep(HANGUP_POSTPONE_INTERVAL).await;
-                let id = {
-                    let delay = delay.lock().await;
-                    if !delay.active {
-                        return;
-                    }
-                    delay.id.clone()
+                let id = match &*delay.lock().await {
+                    DelayState::Left => return,
+                    DelayState::Armed(id) => id.clone(),
+                    DelayState::Unscheduled | DelayState::Lost => continue,
                 };
-                let Some(id) = id else { continue };
                 if core.postpone_hangup(&id).await == Postponed::Gone {
                     let mut delay = delay.lock().await;
-                    if delay.id.as_deref() == Some(id.as_str()) {
-                        delay.id = None;
-                        delay.lost = true;
+                    if matches!(&*delay, DelayState::Armed(current) if *current == id) {
+                        *delay = DelayState::Lost;
                         wake.notify_one();
                     }
                 }
@@ -1218,9 +1293,9 @@ impl SignedIn {
         runtime::join(self, room_id, livekit_service_url, mode, intent).await
     }
 
-    pub(crate) fn watch_incoming_calls(&self, generation: u64) {
+    pub(crate) fn watch_incoming_calls(&self) {
         let client = self.client();
-        invite_service::watch(self, client, generation);
+        invite_service::watch(self, client);
     }
 }
 
@@ -1546,8 +1621,9 @@ mod tests {
                 user_id: owned_user_id!("@kris:localhost"),
                 device_id: Some("LAPTOP".into()),
                 member_id: None,
+                event_id: None,
                 identity: "@kris:localhost:LAPTOP".to_owned(),
-                mode: crate::protocol::CallMode::Legacy,
+                mode: crate::protocol::CallMode::Compatibility,
                 created_ts: 0,
                 joined_ts: 0,
                 expires_at_ms: None,

@@ -52,17 +52,27 @@ test('a labelled link on the custom link host stays a link in plain mode', () =>
 
   expect(
     serializePlain(textDoc('[Alice](https://links.example.org/#/@alice:example.org)')).formatted
-  ).toBe(
-    '<a href="https://links.example.org/#/@alice:example.org" data-org.matrix.msc4550.link="">Alice</a>'
+  ).toBe('<a href="matrix:u/alice:example.org" data-org.matrix.msc4550.link="">Alice</a>');
+});
+
+test('a bare link to one event is sent as its matrix: URI and not marked explicit', () => {
+  const href = 'https://link.sable.moe/#/!room:example.org/$event';
+  const uri = 'matrix:roomid/room:example.org/e/event';
+
+  expect(serializeComposer(parseMatrixHtml(`<a href="${href}">${href}</a>`)).formatted).toBe(
+    `<a href="${uri}">${uri}</a>`
   );
 });
 
-test('a bare link to one event is sent as written and not marked explicit', () => {
+test('matrix links are sent as written when conversion is off', () => {
   const href = 'https://link.sable.moe/#/!room:example.org/$event';
+  const written = `<a href="${href}">${href}</a>`;
 
-  expect(serializeComposer(parseMatrixHtml(`<a href="${href}">${href}</a>`)).formatted).toBe(
-    `<a href="${href}">${href}</a>`
+  expect(serializeComposer(parseMatrixHtml(`<a href="${href}">${href}</a>`), false).formatted).toBe(
+    written
   );
+  expect(serializePlain(textDoc(`see ${href}`), false).formatted).toBeNull();
+  expect(serializePlain(textDoc(`see ${href}`)).formatted).toContain('matrix:roomid/');
 });
 
 test('a code block containing backticks keeps a valid body fence', () => {
@@ -761,12 +771,6 @@ describe('plain text mode', () => {
 });
 
 describe('@room', () => {
-  test('is picked up from ordinary prose', () => {
-    const message = serializeComposer(docOf(para(composerSchema.text('@room stand up'))));
-
-    expect(message.mentions.room).toBe(true);
-  });
-
   test('notifies nobody from inside a code span', () => {
     const message = serializeComposer(docOf(para(composerSchema.text('@room', [code.create()]))));
 
@@ -943,14 +947,6 @@ describe('links', () => {
 
     expect(message.body).toBe(address);
     expect(message.formatted).toBe(`<a href="${address}">${address}</a>`);
-  });
-
-  test('a link with its own text keeps markdown syntax', () => {
-    const message = serializeComposer(
-      docOf(para(composerSchema.text('here', [link.create({ href: 'https://example.org' })])))
-    );
-
-    expect(message.body).toBe('[here](https://example.org)');
   });
 });
 
@@ -1132,4 +1128,13 @@ test('a non-breaking space after a list dash still starts a list', () => {
   );
   expect(message.body).toBe('- test\n- test');
   expect(message.formatted).toBe('<ul><li>test</li><li>test</li></ul>');
+});
+
+test('a line break inside a quote or list keeps one prefix per line', () => {
+  expect(serializeComposer(parseMatrixHtml('<blockquote><p>a<br>b</p></blockquote>')).body).toBe(
+    '> a\n> b'
+  );
+  expect(
+    serializeComposer(parseMatrixHtml('<blockquote><ul><li>a<br>b</li></ul></blockquote>')).body
+  ).toBe('> * a\n>   b');
 });

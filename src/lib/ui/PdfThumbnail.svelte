@@ -1,7 +1,9 @@
 <script lang="ts">
-  import pdfWorkerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+  import pdfWorkerSrc from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 
   import { i18n } from '#lib/i18n.js';
+
+  const MAX_HEIGHT = 480;
 
   interface Props {
     src: string;
@@ -24,7 +26,7 @@
     ready = false;
     failed = false;
 
-    const pdfjsLibPromise = import('pdfjs-dist');
+    const pdfjsLibPromise = import('pdfjs-dist/legacy/build/pdf.mjs');
     const loadingTask = pdfjsLibPromise.then((pdfjsLib) => {
       pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerSrc;
       return pdfjsLib.getDocument({ url: src });
@@ -38,7 +40,9 @@
         if (!active) return;
 
         const unscaled = page.getViewport({ scale: 1 });
-        const viewport = page.getViewport({ scale: width / unscaled.width });
+        const viewport = page.getViewport({
+          scale: Math.min(width / unscaled.width, MAX_HEIGHT / unscaled.height),
+        });
         const context = target.getContext('2d');
         if (!context) return;
 

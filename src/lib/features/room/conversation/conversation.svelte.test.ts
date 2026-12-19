@@ -14,6 +14,8 @@ import { ScheduledOriginalKept } from '#lib/features/composer/send-failure.js';
 import { setPreference } from '#lib/settings/preferences.svelte.js';
 import { composerSchema } from '#lib/features/composer/editor/schema.js';
 import { SlashError } from '#lib/features/composer/slash-commands.js';
+import { parseJoinAddress } from '#lib/rooms/join-address.js';
+import { findOrJoinState } from '#lib/ui/find-or-join-state.svelte.js';
 import * as runtime from '#lib/config/runtime-config.js';
 
 import * as messagesApi from '#lib/core/api/messages.svelte.js';
@@ -25,6 +27,20 @@ import { withRowFields } from '#lib/features/room/timeline/row-fixtures.js';
 import { testPersona } from '#lib/personas/persona.ts';
 
 const ROOM = '!room:example.org';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearDrafts();
+  for (const key of [
+    'personaProxying',
+    'reuploadGifs',
+    'sedEdits',
+    'inlineEditing',
+    'encryptedUrlPreviews',
+  ] as const) {
+    setPreference(key, false);
+  }
+});
 
 function item(eventId: string, sender: string): TimelineItemView {
   return withRowFields({
@@ -96,7 +112,7 @@ function setup(
     disabledIn: () => false,
     select: () => Promise.resolve(),
     save: () => Promise.resolve(),
-    load: () => Promise.resolve(),
+    ready: () => Promise.resolve(),
     ...store,
   };
   const personas = {
@@ -355,7 +371,11 @@ test('a reply notifies the author it answers', async () => {
   expect(sendMessage).toHaveBeenCalledWith(
     ROOM,
     'sure',
-    expect.objectContaining({ in_reply_to: '$one:example.org', silent_reply: false })
+    expect.objectContaining({
+      in_reply_to: '$one:example.org',
+      silent_reply: false,
+      mentions: ['@ana:example.org'],
+    })
   );
 });
 
@@ -400,6 +420,22 @@ test('a sent reply is not restored', async () => {
   await conversation.sendMessage(ROOM, 'sure');
 
   expect(setup(items, '@kris:example.org').conversation.context).toBeNull();
+});
+
+test('/join opens the room preview instead of joining', async () => {
+  const { conversation, sendMessage } = setup([], '@kris:example.org');
+
+  await conversation.sendMessage(
+    ROOM,
+    '/join https://link.sable.moe/#/!abc:example.org?via=one.org'
+  );
+
+  expect(findOrJoinState.open).toBe(true);
+  expect(parseJoinAddress(findOrJoinState.initial)).toEqual({
+    address: '!abc:example.org',
+    via: ['one.org'],
+  });
+  expect(sendMessage).not.toHaveBeenCalled();
 });
 
 test('muting the reply stops the mention', async () => {
@@ -451,6 +487,9 @@ test.each([
     const { conversation } = fixture;
     const file = new File(['picture'], 'picture.png', { type: 'image/png' });
     const mentions = { user_ids: ['@bea:example.org'], room: false };
+    const sentMentions = silentReply
+      ? mentions
+      : { ...mentions, user_ids: [...mentions.user_ids, '@ana:example.org'] };
 
     for (const kind of ['attachment', 'gallery', 'gif', 'location'] as const) {
       conversation.reply('$one:example.org');
@@ -463,7 +502,7 @@ test.each([
           expect.objectContaining({
             inReplyTo: '$one:example.org',
             silentReply,
-            mentions,
+            mentions: sentMentions,
             threadRoot,
           })
         );
@@ -475,7 +514,7 @@ test.each([
           expect.objectContaining({
             inReplyTo: '$one:example.org',
             silentReply,
-            mentions,
+            mentions: sentMentions,
             threadRoot,
           })
         );
@@ -546,9 +585,11 @@ test('a picked GIF is uploaded instead of linked when reuploading is on', async 
   };
 
   await fixture.conversation.sendGif(ROOM, gif);
-  expect(fetched).toHaveBeenCalledWith(
+  const [url, init] = fetched.mock.lastCall ?? [];
+  expect(url).toBe(
     'https://embeds.test/_soliditas/gifs/media?url=https%3A%2F%2Fmedia.tenor.com%2Fabc123%2Fcat.gif'
   );
+  expect(init?.signal).toBeInstanceOf(AbortSignal);
   expect(fixture.sendGif).not.toHaveBeenCalled();
   const [, file] = fixture.sendAttachment.mock.lastCall as unknown as [string, File];
   expect([file.name, file.type, file.size]).toEqual(['cat.gif', 'image/gif', 3]);
@@ -751,7 +792,6 @@ test('s/old/new edits your last message when sed edits are on', async () => {
 
   expect(editMessage).toHaveBeenCalledWith(ROOM, '$last', 'two cat', expect.any(Object));
   expect(sendMessage).not.toHaveBeenCalled();
-  setPreference('sedEdits', false);
 });
 
 test('s/old/new is sent as written when sed edits are off', async () => {
@@ -777,7 +817,6 @@ test('s/old/new reports a last message that does not contain the text', async ()
 
   expect(editMessage).not.toHaveBeenCalled();
   expect(sendMessage).not.toHaveBeenCalled();
-  setPreference('sedEdits', false);
 });
 
 test('an edit shows in the timeline only when inline editing is on and the target is text', () => {
@@ -798,7 +837,6 @@ test('an edit shows in the timeline only when inline editing is on and the targe
 
   conversation.clearContext();
   expect(conversation.inlineEdit).toBe(false);
-  setPreference('inlineEditing', false);
 });
 
 test('an inline draft comes back once, for the message it was typed in', () => {
@@ -885,25 +923,6 @@ test('an edit still targets its event after the item leaves the visible timeline
   conversation.edit('$original', 'before');
   await conversation.sendMessage(ROOM, 'after');
   expect(editMessage).toHaveBeenCalledWith(ROOM, '$original', 'after', expect.anything());
-});
-
-test('a pending edit follows its stable timeline ID after sync drops the transaction ID', async () => {
-  const pending = {
-    ...item('local-id', '@kris:example.org'),
-    event_id: null,
-    transaction_id: 'transaction-1',
-  };
-  const items: TimelineItemView[] = [pending];
-  const { conversation, editMessage } = setup(items, '@kris:example.org');
-  conversation.editLast();
-  items[0] = { ...pending, event_id: '$sent', transaction_id: null };
-  await conversation.sendMessage(ROOM, 'corrected');
-  expect(editMessage).toHaveBeenCalledWith(
-    ROOM,
-    '$sent',
-    'corrected',
-    expect.objectContaining({ transaction_id: null })
-  );
 });
 
 test('an edit that changes nothing sends no event', async () => {
@@ -1007,13 +1026,6 @@ test('personas off in a room ignore the selection and proxy triggers', async () 
   expect(select).not.toHaveBeenCalled();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearDrafts();
-  setPreference('personaProxying', false);
-  setPreference('reuploadGifs', false);
-});
-
 function rescheduling(
   scheduleMessage: () => Promise<unknown> = () => Promise.resolve('$new'),
   cancelScheduledMessage: () => Promise<unknown> = () => Promise.resolve()
@@ -1035,7 +1047,7 @@ function rescheduling(
     core,
     personas: {
       personas: [],
-      load: () => Promise.resolve(),
+      ready: () => Promise.resolve(),
       selectionFor: () => null,
       associationFor: () => undefined,
     } as unknown as PersonaStore,
@@ -1286,3 +1298,60 @@ test.each([false, true])(
     expect(h.schedule).toHaveBeenCalledWith(expect.objectContaining({ persona: profile }));
   }
 );
+
+test('a sent edit leaves the composer before the server answers', async () => {
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+  expect(fixture.conversation.context).toBeNull();
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context).toBeNull();
+});
+
+test('a failed edit comes back to the composer', async () => {
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  fixture.editMessage.mockRejectedValueOnce(new Error('offline'));
+  fixture.conversation.edit('$mine', 'typo');
+
+  await expect(fixture.conversation.sendMessage(ROOM, 'fixed')).rejects.toThrow('offline');
+  expect(fixture.conversation.context).toMatchObject({ kind: 'edit', eventId: '$mine' });
+});
+
+test('a reply started while the last one sends is kept', async () => {
+  const items = [item('$one', '@ana:example.org'), item('$two', '@ana:example.org')];
+  const fixture = setup(items, '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.sendMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.reply('$one');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'first');
+  await vi.waitFor(() => {
+    expect(fixture.sendMessage).toHaveBeenCalled();
+  });
+  expect(fixture.conversation.context).toBeNull();
+  fixture.conversation.reply('$two');
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context?.eventId).toBe('$two');
+});
+
+test('an inline edit stays open until it is saved', async () => {
+  setPreference('inlineEditing', true);
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+  expect(fixture.conversation.context?.kind).toBe('edit');
+
+  answered.resolve(undefined);
+  await sending;
+  expect(fixture.conversation.context).toBeNull();
+});

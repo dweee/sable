@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack, type Component } from 'svelte';
+  import { redact } from '#lib/privacy/redact.js';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import type { RoomListItemView } from '#src/generated/protocol';
@@ -45,10 +46,7 @@
   import { preferences } from '#lib/settings/preferences.svelte.js';
   import { isBridgedSpace } from '#lib/rooms/bridged-spaces.svelte.js';
   import { unreadDot } from '#lib/rooms/quiet-rooms.svelte.js';
-  import {
-    spaceBridgeBadgeChanges,
-    spaceHidesBridgeBadges,
-  } from '#lib/rooms/space-bridge-badges.svelte.js';
+  import { SpaceBridgeBadges } from '#lib/rooms/space-bridge-badges.svelte.js';
   import { roomIconOverride, showsRoomAvatar } from '#lib/rooms/room-appearance.svelte.js';
   import RoomInviteDialog from '#lib/features/room/RoomInviteDialog.svelte';
   import RoomSettingsDialog from '#lib/features/room/settings/RoomSettingsDialog.svelte';
@@ -84,7 +82,6 @@
   import { claimedRoomIds, markRoomsRead } from './nav-rooms.js';
   import { sectionClosed, toggleSection } from './closed-sections.svelte.js';
   import { roomRow, type RoomNavRow } from './nav-rows.js';
-  import { PeerProfiles } from './peer-profiles.svelte.js';
   import { VirtualWindow } from '#lib/ui/virtual-window.svelte.js';
   import { publishVisibleRoomOrder } from './visible-rooms.svelte.js';
   import { navSectionKind, navSectionLabels, type NavSectionKind } from './nav-section.js';
@@ -99,24 +96,27 @@
   const ESTIMATED_ROW_HEIGHT = 36;
   const OVERSCAN_ROWS = 10;
   const WARM_DWELL_MS = 300;
-  let contextRoom = $state.raw<RoomListItemView | null>(null);
-  let contextParentSpaceId = $state<string | null>(null);
-  let contextAnchor = $state.raw<HTMLElement | CursorAnchor | null>(null);
-  let contextOpen = $state(false);
+  type MenuAnchor = HTMLElement | CursorAnchor;
+  type ThreadTarget = { roomId: string; thread: SidebarThread };
+  type Menu =
+    | {
+        kind: 'room';
+        room: RoomListItemView;
+        parentSpaceId: string | null;
+        anchor: MenuAnchor;
+      }
+    | { kind: 'thread'; target: ThreadTarget; anchor: MenuAnchor }
+    | { kind: 'volume'; userId: string; name: string; anchor: HTMLElement }
+    | { kind: 'participant'; userId: string; roomId: string; anchor: HTMLElement };
+
+  let menu = $state.raw<Menu | null>(null);
+  let menuOpen = $state(false);
   let optionsRoomId = $derived(
-    contextOpen && contextAnchor !== null && 'focus' in contextAnchor
-      ? (contextRoom?.room_id ?? null)
-      : null
+    menu?.kind === 'room' && menuOpen && 'focus' in menu.anchor ? menu.room.room_id : null
   );
-  let contextThread = $state.raw<{ roomId: string; thread: SidebarThread } | null>(null);
-  let contextThreadAnchor = $state.raw<HTMLElement | CursorAnchor | null>(null);
-  let contextThreadOpen = $state(false);
   let optionsThreadKey = $derived(
-    contextThreadOpen &&
-      contextThreadAnchor !== null &&
-      'focus' in contextThreadAnchor &&
-      contextThread
-      ? `${contextThread.roomId}:${contextThread.thread.id}`
+    menu?.kind === 'thread' && menuOpen && 'focus' in menu.anchor
+      ? `${menu.target.roomId}:${menu.target.thread.id}`
       : null
   );
 
@@ -127,11 +127,8 @@
   ): void {
     event.preventDefault();
     event.stopPropagation();
-    contextThreadOpen = false;
-    contextRoom = room;
-    contextParentSpaceId = parentSpaceId;
-    contextAnchor = cursorAnchor(event);
-    contextOpen = true;
+    menu = { kind: 'room', room, parentSpaceId, anchor: cursorAnchor(event) };
+    menuOpen = true;
   }
 
   function toggleOptionsMenu(
@@ -139,44 +136,32 @@
     room: RoomListItemView,
     parentSpaceId: string | null
   ): void {
-    if (optionsRoomId === room.room_id && contextAnchor === trigger) {
-      contextOpen = false;
+    if (optionsRoomId === room.room_id && menu?.kind === 'room' && menu.anchor === trigger) {
+      menuOpen = false;
       return;
     }
-    contextThreadOpen = false;
-    contextRoom = room;
-    contextParentSpaceId = parentSpaceId;
-    contextAnchor = trigger;
-    contextOpen = true;
+    menu = { kind: 'room', room, parentSpaceId, anchor: trigger };
+    menuOpen = true;
   }
 
-  function openThreadContextMenu(
-    event: MouseEvent,
-    target: { roomId: string; thread: SidebarThread }
-  ): void {
+  function openThreadContextMenu(event: MouseEvent, target: ThreadTarget): void {
     event.preventDefault();
     event.stopPropagation();
-    contextOpen = false;
-    contextThread = target;
-    contextThreadAnchor = cursorAnchor(event);
-    contextThreadOpen = true;
+    menu = { kind: 'thread', target, anchor: cursorAnchor(event) };
+    menuOpen = true;
   }
 
-  function toggleThreadOptionsMenu(
-    trigger: HTMLElement,
-    target: { roomId: string; thread: SidebarThread }
-  ): void {
+  function toggleThreadOptionsMenu(trigger: HTMLElement, target: ThreadTarget): void {
     if (
       optionsThreadKey === `${target.roomId}:${target.thread.id}` &&
-      contextThreadAnchor === trigger
+      menu?.kind === 'thread' &&
+      menu.anchor === trigger
     ) {
-      contextThreadOpen = false;
+      menuOpen = false;
       return;
     }
-    contextOpen = false;
-    contextThread = target;
-    contextThreadAnchor = trigger;
-    contextThreadOpen = true;
+    menu = { kind: 'thread', target, anchor: trigger };
+    menuOpen = true;
   }
 
   function threadDiscovery(roomId: string, revision: string, includeActive: boolean) {
@@ -192,6 +177,7 @@
     spaceId?: string;
     roomId?: string;
     onNavigate?: (href: string) => void;
+    mobile?: boolean;
     width?: number;
     collapsed?: boolean;
     callRoomId?: string | null;
@@ -207,6 +193,7 @@
     spaceId = page.params.spaceId,
     roomId = page.params.roomId,
     onNavigate,
+    mobile = false,
     width,
     collapsed = false,
     callRoomId = null,
@@ -217,28 +204,20 @@
     onTogglePin,
   }: Props = $props();
 
-  let volumeTarget = $state<{ userId: string; name: string; anchor: HTMLElement } | null>(null);
-  let volumeOpen = $state(false);
-
   function openCallVolume(event: MouseEvent, userId: string, name: string): void {
     if (!(event.currentTarget instanceof HTMLElement)) return;
     event.preventDefault();
-    volumeTarget = { userId, name, anchor: event.currentTarget };
-    volumeOpen = true;
+    menu = { kind: 'volume', userId, name, anchor: event.currentTarget };
+    menuOpen = true;
   }
-
-  let participantTarget = $state.raw<{
-    userId: string;
-    roomId: string;
-    anchor: HTMLElement;
-  } | null>(null);
-  let participantOpen = $state(false);
 
   function openParticipant(event: MouseEvent, roomId: string, userId: string): void {
     if (!(event.currentTarget instanceof HTMLElement)) return;
-    participantTarget = { userId, roomId, anchor: event.currentTarget };
-    participantOpen = true;
-    peerProfiles.refresh(userId);
+    menu = { kind: 'participant', userId, roomId, anchor: event.currentTarget };
+    menuOpen = true;
+    core.shownProfile(userId).catch((error: unknown) => {
+      console.debug('[sable nav] peer profile unavailable', error);
+    });
   }
   const roomList = useRoomList();
   const threadSidebar = useThreadSidebar();
@@ -281,7 +260,6 @@
     return { sender, text, emotes: event.emotes };
   }
 
-  const peerProfiles = new PeerProfiles(core);
   let settingsRoomId = $state<string | null>(null);
   let leaveRoomId = $state<string | null>(null);
   let inviteRoomId = $state<string | null>(null);
@@ -298,24 +276,11 @@
     activeSpace ? (findRoomByPathId(roomList.rooms, roomId) ?? null) : null
   );
   let iconMode = $derived(roomIconOverride(activeSpaceId) ?? preferences.showRoomIcon);
-  let spaceHidesBadges = $state(false);
+  const spaceBadges = new SpaceBridgeBadges();
+  spaceBadges.follow(core, () => activeSpaceId);
   let showBridgeBadges = $derived(
-    preferences.showBridgeBadges && !isBridgedSpace(activeSpaceId) && !spaceHidesBadges
+    preferences.showBridgeBadges && !isBridgedSpace(activeSpaceId) && !spaceBadges.hidden
   );
-
-  $effect(() => {
-    const target = activeSpaceId;
-    void spaceBridgeBadgeChanges.version;
-    spaceHidesBadges = false;
-    if (!target) return;
-    let current = true;
-    void spaceHidesBridgeBadges(core, target).then((hidden) => {
-      if (current) spaceHidesBadges = hidden;
-    });
-    return () => {
-      current = false;
-    };
-  });
 
   function navigateTo(href: string): void {
     if (onNavigate) {
@@ -535,6 +500,7 @@
      reads every {@render} of a local snippet as a void expression -->
 <section
   class="room-nav"
+  data-sable="room-list"
   aria-label={listLabel}
   style:--room-nav-width={width === undefined ? undefined : String(width) + 'px'}
 >
@@ -546,6 +512,7 @@
     {onNavigate}
     titleIcon={TitleIcon}
     {collapsed}
+    hideSpaceBanner={!mobile && activeSpace !== null && pathname.endsWith('/lobby')}
     actions={roomSortControl}
     menuItems={listMenuItems}
   />
@@ -610,7 +577,7 @@
       !marked}
     {@const peerId = room?.is_direct ? dmPeerId(room) : null}
     {@const peerPresence = peerId ? presenceStore.peek(peerId) : null}
-    {@const peerStatus = peerId ? resolveUserStatus(peerProfiles.get(peerId), peerPresence) : null}
+    {@const peerStatus = peerId ? resolveUserStatus(core.profile(peerId), peerPresence) : null}
     {@const preview = room ? messagePreview(room) : null}
     {@const closed = sectionClosed && !(room !== undefined && (active || hasUnread(counts)))}
     {@const sidebarThreads = !collapsed && !closed ? (threadSidebar?.rows(item.roomId) ?? []) : []}
@@ -640,6 +607,7 @@
             'room-row selection-current selection-layer',
             { unread: mentions > 0 || unread > 0 || marked },
           ]}
+          data-sable="room-list-item"
           {href}
           style:--room-depth={collapsed ? 0 : item.depth}
           onclick={() => onNavigate?.(href)}
@@ -656,11 +624,6 @@
           aria-current={active && !selectedThread ? 'page' : undefined}
           {@attach threadSidebar && room?.state === 'joined' && !collapsed && !closed
             ? threadDiscovery(item.roomId, revision, preferences.showActiveThreadsInSidebar)
-            : undefined}
-          {@attach peerId !== null && !collapsed
-            ? whenVisible(() => {
-                peerProfiles.request(peerId);
-              })
             : undefined}
           {@attach whenVisible(
             () => {
@@ -741,7 +704,6 @@
               {participants}
               showFaces={voicePlacement !== 'below'}
               showCount={!collapsed}
-              profiles={peerProfiles}
             />
           {/if}
           <RoomRowStatus
@@ -759,7 +721,7 @@
         <Tooltip label={roomLabel} side="right" trigger={roomTrigger} />
       {:else}
         {#if room?.canonical_alias && !room.is_direct}
-          <Tooltip label={room.canonical_alias} side="right" trigger={roomTrigger} />
+          <Tooltip label={redact(room.canonical_alias)} side="right" trigger={roomTrigger} />
         {:else}
           {@render roomTrigger({ props: {} })}
         {/if}
@@ -860,7 +822,6 @@
         {collapsed}
         {closed}
         voiceStates={room.room_id === callRoomId ? callVoiceStates : undefined}
-        profiles={peerProfiles}
         onVolume={openCallVolume}
         onParticipant={(event, userId) => {
           openParticipant(event, room.room_id, userId);
@@ -893,6 +854,7 @@
             },
           })}
           class="room-row room-link selection-current selection-layer"
+          data-sable="room-list-item"
           {href}
           style:--room-depth={collapsed ? 0 : item.depth}
           onclick={() => onNavigate?.(href)}
@@ -1067,24 +1029,24 @@
   </div>
 </section>
 
-{#if volumeTarget}
+{#if menu?.kind === 'volume'}
   <CallVolumePopover
-    bind:open={volumeOpen}
-    anchor={volumeTarget.anchor}
-    userId={volumeTarget.userId}
-    name={volumeTarget.name}
+    bind:open={menuOpen}
+    anchor={menu.anchor}
+    userId={menu.userId}
+    name={menu.name}
     onVolumeChange={onCallVolume}
   />
 {/if}
 
-{#if participantTarget}
+{#if menu?.kind === 'participant'}
   <MentionProfile
-    bind:open={participantOpen}
-    userId={participantTarget.userId}
+    bind:open={menuOpen}
+    userId={menu.userId}
     member={null}
-    roomId={participantTarget.roomId}
-    profile={peerProfiles.get(participantTarget.userId) ?? null}
-    anchor={participantTarget.anchor}
+    roomId={menu.roomId}
+    profile={core.profile(menu.userId)}
+    anchor={menu.anchor}
   />
 {/if}
 
@@ -1112,22 +1074,20 @@
   }}
 />
 
-{#if contextRoom}
-  {@const fromTrigger = contextAnchor !== null && 'focus' in contextAnchor}
-  {@const pinRoomId = contextRoom.room_id}
+{#if menu?.kind === 'room'}
+  {@const fromTrigger = 'focus' in menu.anchor}
+  {@const pinRoomId = menu.room.room_id}
   {@const pinnable =
-    onTogglePin !== undefined &&
-    contextRoom.room_kind === 'space' &&
-    contextRoom.state === 'joined'}
+    onTogglePin !== undefined && menu.room.room_kind === 'space' && menu.room.state === 'joined'}
   {@const pinned = pinnedSpaceIds.has(pinRoomId)}
-  {#key contextRoom.room_id}
+  {#key menu.room.room_id}
     <RoomOptionsMenu
-      room={contextRoom}
-      parentSpaceId={contextParentSpaceId}
-      anchor={contextAnchor}
+      room={menu.room}
+      parentSpaceId={menu.parentSpaceId}
+      anchor={menu.anchor}
       align={fromTrigger ? 'end' : 'start'}
       side={fromTrigger ? 'bottom' : 'right'}
-      bind:open={contextOpen}
+      bind:open={menuOpen}
       onSettings={openSettings}
       onLeave={openLeave}
       onLobby={openLobby}
@@ -1137,15 +1097,15 @@
   {/key}
 {/if}
 
-{#if contextThread && threadSidebar}
-  {@const fromTrigger = contextThreadAnchor !== null && 'focus' in contextThreadAnchor}
-  {@const target = contextThread}
+{#if menu?.kind === 'thread' && threadSidebar}
+  {@const fromTrigger = 'focus' in menu.anchor}
+  {@const target = menu.target}
   {#key `${target.roomId}:${target.thread.id}`}
     <ActionMenu
-      bind:open={contextThreadOpen}
+      bind:open={menuOpen}
       label={i18n.t('timeline.threadMenu')}
       class="room-options-menu"
-      anchor={contextThreadAnchor}
+      anchor={menu.anchor}
       align={fromTrigger ? 'end' : 'start'}
       side={fromTrigger ? 'bottom' : 'right'}
     >
@@ -1314,6 +1274,12 @@
       :is(:global(.room-status), :global(.voice-live), .thread-row-status) {
       opacity: 0;
       pointer-events: none;
+    }
+  }
+
+  @media (hover: none) and (pointer: coarse) {
+    .room-options-slot :global(.room-menu-trigger) {
+      display: none;
     }
   }
 

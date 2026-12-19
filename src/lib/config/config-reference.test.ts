@@ -206,6 +206,7 @@ function configSchema(settings: Settings): Schema {
         )
       ),
       embeds: strict({ serviceUrl: httpUrl }),
+      geocoding: strict({ serviceUrl: httpUrl }),
       supporterAwards: nullable(
         strict(
           {
@@ -227,6 +228,9 @@ function configSchema(settings: Settings): Schema {
         giphyApiKey: { type: 'string' },
       }),
       calls: strict({ livekitServiceUrl: { type: 'string' } }),
+      codeHighlight: strict({
+        grammarsUrl: nullable({ ...httpUrl, default: 'https://cdn.jsdelivr.net/npm' }),
+      }),
       searchSharing: strict({
         stunServers: {
           type: 'array',

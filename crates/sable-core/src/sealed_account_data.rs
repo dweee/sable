@@ -364,10 +364,10 @@ impl SignedIn {
         });
     }
 
-    pub(crate) fn watch_account_data_key_sharing(&self, generation: u64) {
+    pub(crate) fn watch_account_data_key_sharing(&self) {
         let client = self.client();
         let weak = self.downgrade();
-        let handle = client.add_event_handler(
+        self.on_event(
             move |event: ToDeviceAccountDataKeyRequestEvent,
                   encryption: Option<EncryptionInfo>,
                   client: matrix_sdk::Client| {
@@ -393,10 +393,9 @@ impl SignedIn {
                 }
             },
         );
-        self.track_session_handler(client, handle);
 
         let core = self.clone();
-        let handle = client.add_event_handler(
+        self.on_event(
             move |event: ToDeviceAccountDataKeySendEvent,
                   encryption: Option<EncryptionInfo>,
                   client: matrix_sdk::Client| {
@@ -416,23 +415,16 @@ impl SignedIn {
                             return;
                         };
                         cache_key(&client, &key).await;
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::AccountDataChanged {
-                                event_type: ADK_SECRET.to_owned(),
-                            },
-                        );
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::EncryptionStatus {
-                                status: crate::verification::encryption_status(&client).await,
-                            },
-                        );
+                        core.emit_if_current(CoreEvent::AccountDataChanged {
+                            event_type: ADK_SECRET.to_owned(),
+                        });
+                        core.emit_if_current(CoreEvent::EncryptionStatus {
+                            status: crate::verification::encryption_status(&client).await,
+                        });
                     }));
                 }
             },
         );
-        self.track_session_handler(client, handle);
 
         let mut verification = client.encryption().verification_state();
         let watched = client.clone();

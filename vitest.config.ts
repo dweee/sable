@@ -10,6 +10,9 @@ const COVERAGE_MINIMUM = 46;
 // Disabling CDP touch emulation loses headless Linux Chromium's fine pointer.
 const TOUCH_BROWSER_TESTS = [
   'src/lib/features/composer/RoomComposerTouch.browser.test.ts',
+  'src/lib/features/settings/AccountSettings.browser.test.ts',
+  'src/lib/features/settings/SettingsPanel.browser.test.ts',
+  'src/lib/features/sidebar/AccountManager.browser.test.ts',
   'src/lib/features/sidebar/AppShell.browser.test.ts',
   'src/lib/ui/primitives/BottomSheet.browser.test.ts',
 ];
@@ -61,6 +64,7 @@ const HAPPY_DOM_TESTS = [
   'src/lib/ui/shortcuts/global-shortcuts.test.ts',
   'src/lib/ui/shortcuts/focus-regions.test.ts',
   'src/lib/ui/swipe-gesture.test.ts',
+  'src/lib/ui/swipe-menu.svelte.test.ts',
   'src/lib/ui/swipe-back.svelte.test.ts',
   'src/lib/ui/double-tap.test.ts',
   'src/lib/ui/trailing-click.test.ts',

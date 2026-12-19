@@ -1,5 +1,6 @@
 {
   "name": "@sable/electron",
+  "productName": "Sable",
   "version": "0.0.0",
   "private": true,
   "license": "AGPL-3.0-or-later",
@@ -25,8 +26,8 @@
   },
   "devDependencies": {
     "@sentry/electron": "8.5.0",
-    "@types/node": "26.6.11",
-    "electron": "45.6.1",
+    "@types/node": "26.6.12",
+    "electron": "45.8.1",
     "electron-builder": "26.18.0",
     "electron-updater": "6.8.11",
     "esbuild": "0.28.2",

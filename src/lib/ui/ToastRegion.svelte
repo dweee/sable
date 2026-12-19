@@ -6,11 +6,12 @@
   import { toasts } from './toasts.svelte.js';
   import Button from './primitives/Button.svelte';
   import IconButton from './primitives/IconButton.svelte';
+  import Spinner from './primitives/Spinner.svelte';
 
   let { dismissLabel }: { dismissLabel: string } = $props();
 </script>
 
-<div class="toast-region">
+<div class="toast-region" data-sable="toast-region">
   {#each toasts.items as toast (toast.id)}
     <div
       class={['toast', `toast-${toast.tone}`]}
@@ -32,10 +33,14 @@
         }
       }}
     >
+      {#if toast.busy}
+        <Spinner small />
+      {/if}
       <span>{toast.message}</span>
       {#if toast.action}
-        <Button variant="ghost" size="small" onclick={toast.action.run}>{toast.action.label}</Button
-        >
+        <Button variant="ghost" size="small" onclick={toast.action.run}>
+          {toast.action.label}
+        </Button>
       {/if}
       <IconButton
         size="small"

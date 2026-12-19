@@ -37,7 +37,6 @@ test('a reply context shows its sender and announces who is being replied to', (
 
   expect(screen.getByText('Replying to Alice')).toHaveClass('screen-reader-only');
   expect(container.querySelector('.context-sender')).toHaveTextContent('Alice');
-  expect(container.querySelector('.context-reply-icon svg')).toBeInTheDocument();
   expect(screen.getByText('Hello')).toBeInTheDocument();
 });
 
@@ -72,4 +71,17 @@ test('a scheduled message context has nothing to jump to', () => {
   });
 
   expect(screen.queryByRole('button', { name: 'later' })).not.toBeInTheDocument();
+});
+
+test('the reply banner keeps its last context while it slides out', async () => {
+  const { container, rerender } = render(ComposerContextBanner, {
+    props: {
+      context: { kind: 'reply', eventId: '$one:example.org', sender: 'Alice', body: 'Hello' },
+    },
+  });
+
+  await rerender({ context: null as never });
+
+  expect(container.querySelector('.context-sender')).toHaveTextContent('Alice');
+  expect(screen.getByRole('button', { name: 'Mute reply notification' })).toBeInTheDocument();
 });

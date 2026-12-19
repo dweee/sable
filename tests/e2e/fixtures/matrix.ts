@@ -28,7 +28,7 @@ export class MatrixAdmin {
     });
     if (!response.ok) {
       throw new Error(
-        `${method} ${path} as ${this.userId} failed: ${String(response.status)} ${await response.text()} — sent ${JSON.stringify(body).slice(0, 300)}`
+        `${method} ${path} as ${this.userId} failed: ${String(response.status)} ${await response.text()}${body === undefined ? '' : ` — sent ${JSON.stringify(body).slice(0, 300)}`}`
       );
     }
     return (await response.json()) as T;
@@ -155,6 +155,32 @@ export class MatrixAdmin {
       'm.new_content': { msgtype: 'm.text', body },
       'm.relates_to': { rel_type: 'm.replace', event_id: eventId },
     });
+  }
+
+  /** Reads the latest 50 events, as Continuwuity's relations endpoint answers no edits. */
+  async editContents(roomId: string, eventId: string): Promise<Record<string, unknown>[]> {
+    const { chunk } = await this.request<{
+      chunk: {
+        content: {
+          'm.relates_to'?: { rel_type?: string; event_id?: string };
+        } & Record<string, unknown>;
+      }[];
+    }>('GET', `client/v3/rooms/${encodeURIComponent(roomId)}/messages?dir=b&limit=50`);
+    return chunk
+      .map(({ content }) => content)
+      .filter(
+        (content) =>
+          content['m.relates_to']?.rel_type === 'm.replace' &&
+          content['m.relates_to'].event_id === eventId
+      )
+      .reverse();
+  }
+
+  async editBodies(roomId: string, eventId: string): Promise<string[]> {
+    const edits = await this.editContents(roomId, eventId);
+    return edits.map(
+      (content) => (content['m.new_content'] as { body?: string } | undefined)?.body ?? ''
+    );
   }
 
   async redact(roomId: string, eventId: string, reason?: string): Promise<string> {

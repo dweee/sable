@@ -26,13 +26,16 @@
   // Read through badge?. since async mode can rerun the {#if label} below on a
   // branch that is on its way out, after badge has already gone null.
   let text = $derived(
-    badge?.mode === 'count' ? formatUnreadCount(badge.count, preferences.showEasterEggs) : ''
+    badge?.mode === 'count'
+      ? formatUnreadCount(badge.count, preferences.showEasterEggs, badge.partial)
+      : ''
   );
 </script>
 
 {#if badge}
   <span
     {...rest}
+    data-sable="unread-badge"
     in:pop={{ start: 0.6, duration: motionMs(MOTION_MS.quick) }}
     class={[
       'unread-badge',
@@ -40,9 +43,11 @@
       badge?.highlight && 'unread-badge-highlight',
       className,
     ]}
-    >{#if label}<span aria-hidden="true">{text}</span><span class="screen-reader-only">{label}</span
-      >{:else}{text}{/if}</span
   >
+    {#if label}<span aria-hidden="true">{text}</span><span class="screen-reader-only">
+        {label}
+      </span>{:else}{text}{/if}
+  </span>
 {/if}
 
 <style>

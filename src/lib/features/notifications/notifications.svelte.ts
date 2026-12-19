@@ -16,8 +16,9 @@ import { parsePushPayload, webPushValidation } from '#lib/notifications/push-pay
 import { isRingingCall, type PresentedAlertData } from './call-alert';
 import { InAppBanners, showsBanner, type Banner } from './in-app-banners.svelte';
 import { performNotificationAction } from './native-actions';
-import { body, enabled, title } from './present';
-import { retireReadAlerts, retireRoomAlerts } from './retire';
+import { body, enabled, hidesNotificationDetails, suppressesNotifications, title } from './present';
+import { streamerMode } from '#lib/privacy/streamer-mode.svelte.js';
+import { type ListedLatest, retireReadAlerts, retireRoomAlerts, UNLISTED_GRACE_MS } from './retire';
 import { playNotificationSound } from './sound';
 import { roomTag } from './tag';
 
@@ -29,8 +30,6 @@ export const [useNotificationCenter, provideNotificationCenter] =
 const AVATAR_SIZE = 96;
 const POSTED_RETIRE_DELAY_MS = 1000;
 type OpenRoom = (roomId: string, eventId: string | null) => void;
-
-const UNLISTED_GRACE_MS = 60_000;
 
 export class NotificationCenter {
   readonly banners = new InAppBanners();
@@ -154,7 +153,8 @@ export class NotificationCenter {
     };
     // eslint-disable-next-line no-restricted-properties -- no profile here
     const sender = event.sender_name ?? event.room_name ?? event.sender;
-    const name = preferences.notificationContent ? sender : appName();
+    const name =
+      preferences.notificationContent && !hidesNotificationDetails() ? sender : appName();
     const shown = callBanner(name, options, () => {
       const electron = electronBridge();
       if (electron) electron.showWindow();
@@ -264,7 +264,11 @@ export class NotificationCenter {
     for (const roomId of roomIds) this.readRooms.add(roomId);
     this.retirePosted ??= setTimeout(() => {
       this.retirePosted = undefined;
-      const readRooms = [...this.readRooms];
+      // eslint-disable-next-line svelte/prefer-svelte-reactivity -- handed to one retire, never rendered
+      const readRooms = new Map<string, ListedLatest>([...this.readRooms].map((id) => [id, null]));
+      for (const room of this.rooms) {
+        if (readRooms.has(room.room_id)) readRooms.set(room.room_id, room.latest_event);
+      }
       this.readRooms.clear();
       const userId = this.client?.session?.user_id;
       if (userId === undefined) return;
@@ -319,7 +323,11 @@ export class NotificationCenter {
     }
 
     const allowed = soundsAllowed();
-    const chime = view.noisy !== false && preferences.notificationSounds && allowed;
+    const chime =
+      view.noisy !== false &&
+      preferences.notificationSounds &&
+      !streamerMode.mutesSounds &&
+      allowed;
     recordDebugLog('debug', 'notification', 'sound', chime ? 'chime' : 'silent', {
       noisy: view.noisy,
       sounds: preferences.notificationSounds,
@@ -334,7 +342,7 @@ export class NotificationCenter {
       });
     }
 
-    if (this.reading === view.room_id) return;
+    if (this.reading === view.room_id || suppressesNotifications()) return;
     if (showsBanner(view)) {
       this.banners.show(view);
       return;
@@ -385,13 +393,18 @@ export class NotificationCenter {
         view.event_id === null
           ? roomTag(view.user_id, view.room_id)
           : `${roomTag(view.user_id, view.room_id)}:${view.event_id}`,
-      icon: await avatar(core, view),
+      icon: hidesNotificationDetails() ? fallbackIcon() : await avatar(core, view),
       silent: true,
     };
     const fromWorker = () =>
       showFromWorker(title(view), {
         ...options,
-        data: { roomId: view.room_id, userId: view.user_id, eventId: view.event_id },
+        data: {
+          roomId: view.room_id,
+          userId: view.user_id,
+          eventId: view.event_id,
+          postedAt: Date.now(),
+        },
       });
     if (deliversWebPush()) {
       await fromWorker();

@@ -661,6 +661,18 @@ test('words the state changes the core recognises', () => {
   expect(stateEventText(stateChange({ kind: 'call_membership', joined: true }), t)).toBe(
     'timeline.callJoined:{"user":"Alice"}'
   );
+  expect(stateEventText(stateChange({ kind: 'guest_access', allowed: false }), t)).toBe(
+    'timeline.guestAccessForbidden:{"user":"Alice"}'
+  );
+  expect(stateEventText(stateChange({ kind: 'join_rule', rule: 'knock' }), t)).toBe(
+    'timeline.joinRuleChanged:{"user":"Alice","rule":"room.joinRule.knock:{}"}'
+  );
+  expect(stateEventText(stateChange({ kind: 'join_rule', rule: 'unknown' }), t)).toBe(
+    'timeline.joinRuleChangedUnknown:{"user":"Alice"}'
+  );
+  expect(stateEventText(stateChange({ kind: 'history_visibility', visibility: 'joined' }), t)).toBe(
+    'timeline.historyVisibilityChanged:{"user":"Alice","visibility":"room.historyVisibility.joined:{}"}'
+  );
 });
 
 test('names the moderator and the reason on a membership someone else performed', () => {
@@ -749,6 +761,7 @@ test('anything you sent is yours to redact, not only your text', () => {
     ({ ...item(content), is_own: false }) as TimelineItemView;
   const image = {
     kind: 'image',
+    edited: false,
     html: null,
     source: 'mxc://example.org/p',
     external_url: null,

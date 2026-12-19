@@ -43,6 +43,10 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.doUnmock('#lib/platform/os.js');
+  vi.doUnmock('#lib/platform/calls.js');
+  vi.doUnmock('#lib/platform/native-notifications.js');
+  vi.doUnmock('./custom-chime-store');
   globalThis.AudioContext = nativeAudioContext;
   globalThis.fetch = nativeFetch;
 });
@@ -95,8 +99,6 @@ test('plays through the native notification stream on Android', async () => {
 
   expect(playNativeChime).toHaveBeenCalledWith(0.5);
   expect(fetch).not.toHaveBeenCalled();
-  vi.doUnmock('#lib/platform/os.js');
-  vi.doUnmock('#lib/platform/native-notifications.js');
 });
 
 test('plays the system chime on iOS', async () => {
@@ -122,9 +124,6 @@ test('plays the system chime on iOS', async () => {
 
   expect(playIosChime).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
-  vi.doUnmock('#lib/platform/os.js');
-  vi.doUnmock('#lib/platform/calls.js');
-  vi.doUnmock('#lib/platform/native-notifications.js');
 });
 
 test('stays silent while a native iOS call owns the audio session', async () => {
@@ -144,7 +143,6 @@ test('stays silent while a native iOS call owns the audio session', async () => 
 
   expect(created).not.toHaveBeenCalled();
   expect(start).not.toHaveBeenCalled();
-  vi.doUnmock('#lib/platform/calls.js');
 });
 
 test('releasing the audio closes the shared context', async () => {
@@ -162,4 +160,45 @@ test('releasing the audio closes the shared context', async () => {
 
   expect(contexts).toHaveLength(1);
   expect(contexts[0]?.close).toHaveBeenCalledOnce();
+});
+
+test('plays nothing when the message sound is none', async () => {
+  const { preferences } = await import('#lib/settings/preferences.svelte.js');
+  preferences.notificationChime = 'none';
+
+  await playNotificationSound('notification');
+
+  expect(fetch).not.toHaveBeenCalled();
+  expect(start).not.toHaveBeenCalled();
+});
+
+test('plays the uploaded sound and reloads it after a replacement', async () => {
+  const bytes = vi
+    .fn<() => Promise<ArrayBuffer | undefined>>()
+    .mockResolvedValue(new ArrayBuffer(4));
+  vi.doMock('./custom-chime-store', () => ({ loadCustomChime: bytes }));
+  vi.resetModules();
+  const { preferences } = await import('#lib/settings/preferences.svelte.js');
+  const sound = await import('./sound');
+  preferences.notificationChime = 'custom';
+
+  await sound.playNotificationSound('notification');
+  await sound.playNotificationSound('notification');
+  sound.forgetCustomChime();
+  await sound.playNotificationSound('notification');
+
+  expect(bytes).toHaveBeenCalledTimes(2);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+test('falls back to the default sound when the uploaded one is gone', async () => {
+  vi.doMock('./custom-chime-store', () => ({ loadCustomChime: () => Promise.resolve(undefined) }));
+  vi.resetModules();
+  const { preferences } = await import('#lib/settings/preferences.svelte.js');
+  const sound = await import('./sound');
+  preferences.notificationChime = 'custom';
+
+  await sound.playNotificationSound('notification');
+
+  expect(fetch).toHaveBeenCalledWith('/sound/msg.webm');
 });

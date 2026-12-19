@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyState from '#lib/ui/primitives/EmptyState.svelte';
+  import ScrollIcon from 'phosphor-svelte/lib/ScrollIcon';
   import type { RoomListItemView, RoomRulesView } from '#src/generated/protocol';
 
   import BackIcon from 'phosphor-svelte/lib/CaretLeftIcon';
@@ -85,8 +87,8 @@
         autoplay
       />
       <h1>{space.name ?? i18n.t('nav.space')}</h1>
-      {#if space.topic}
-        <p class="topic">{space.topic}</p>
+      {#if space.topic_preview}
+        <p class="topic">{space.topic_preview}</p>
       {/if}
       {#if view?.updated_at != null}
         <p class="rules-updated">
@@ -118,7 +120,7 @@
       {/if}
     </Alert>
   {:else}
-    <p class="empty">{i18n.t('room.rulesNone')}</p>
+    <EmptyState icon={ScrollIcon} title={i18n.t('room.rulesNone')} compact />
   {/if}
 </section>
 
@@ -177,10 +179,5 @@
 
   .rules-body {
     overflow-wrap: anywhere;
-  }
-
-  .empty {
-    color: var(--surface-var-on-container);
-    margin: 0;
   }
 </style>

@@ -98,6 +98,64 @@ pub(crate) async fn open_in_app_auth_url(
 }
 
 #[tauri::command]
+pub(crate) async fn reverse_geocode(
+    latitude: f64,
+    longitude: f64,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vm = JAVA_VM.get().ok_or("java vm not initialized")?;
+        let class = MAIN_ACTIVITY
+            .get()
+            .ok_or("activity class not initialized")?;
+        vm.attach_current_thread(|env| {
+            let result = env.call_static_method(
+                class,
+                jni_str!("reverseGeocodeNative"),
+                jni_sig!("(DD)Ljava/lang/String;"),
+                &[JValue::Double(latitude), JValue::Double(longitude)],
+            );
+            let label = caught(env, result)?.l()?;
+            if label.is_null() {
+                return Ok(None);
+            }
+            env.cast_local::<JString<'_>>(label)?
+                .try_to_string(env)
+                .map(Some)
+        })
+        .map_err(|error| describe(&error))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Places the system geocoder knows by that name, as JSON from `searchPlacesNative`.
+#[tauri::command]
+pub(crate) async fn search_places(query: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let vm = JAVA_VM.get().ok_or("java vm not initialized")?;
+        let class = MAIN_ACTIVITY
+            .get()
+            .ok_or("activity class not initialized")?;
+        let listed = vm
+            .attach_current_thread(|env| {
+                let query = env.new_string(query)?;
+                let result = env.call_static_method(
+                    class,
+                    jni_str!("searchPlacesNative"),
+                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&query)],
+                );
+                let listed = caught(env, result)?.l()?;
+                env.cast_local::<JString<'_>>(listed)?.try_to_string(env)
+            })
+            .map_err(|error| describe(&error))?;
+        serde_json::from_str(&listed).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub(crate) async fn close_in_app_auth_window(id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let vm = JAVA_VM.get().ok_or("java vm not initialized")?;
@@ -188,6 +246,26 @@ pub(crate) extern "system" fn Java_moe_sable_client_MainActivity_nativeProxyRela
     unsafe_code,
     reason = "the export symbol is fixed by the JNI naming convention"
 )]
+pub(crate) extern "system" fn Java_moe_sable_client_MainActivity_nativeHangUpCalls(
+    _env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+) {
+    let core = ACTIVITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .1
+        .as_ref()
+        .and_then(Weak::upgrade);
+    if let Some(core) = core {
+        crate::hang_up_calls(&core);
+    }
+}
+
+#[unsafe(no_mangle)]
+#[expect(
+    unsafe_code,
+    reason = "the export symbol is fixed by the JNI naming convention"
+)]
 pub(crate) extern "system" fn Java_moe_sable_client_MainActivity_nativeSentryConsent(
     _env: EnvUnowned<'_>,
     _this: JObject<'_>,
@@ -268,6 +346,11 @@ pub(crate) fn haptic_feedback(strong: bool) -> Result<(), String> {
     call_activity_bool("hapticFeedbackNative", strong)
 }
 
+#[tauri::command]
+pub(crate) fn set_app_lock_cover(enabled: bool) -> Result<(), String> {
+    call_activity_bool("setSecureWindowNative", enabled)
+}
+
 /// `color` is an opaque ARGB value, as `android.graphics.Color` packs it.
 #[tauri::command]
 pub(crate) fn set_window_background(color: i32) -> Result<(), String> {
@@ -276,6 +359,24 @@ pub(crate) fn set_window_background(color: i32) -> Result<(), String> {
         jni_sig!("(I)V"),
         JValue::Int(color),
     )
+}
+
+pub(crate) fn keep_uploads_alive(uploads: sable_core::protocol::UploadsView) -> Result<(), String> {
+    let vm = JAVA_VM.get().ok_or("java vm not initialized")?;
+    let class = MAIN_ACTIVITY
+        .get()
+        .ok_or("activity class not initialized")?;
+    let long = |bytes: u64| JValue::Long(i64::try_from(bytes).unwrap_or(i64::MAX));
+    vm.attach_current_thread(|env| {
+        let result = env.call_static_method(
+            class,
+            jni_str!("reportUploadsNative"),
+            jni_sig!("(JJ)V"),
+            &[long(uploads.loaded), long(uploads.total)],
+        );
+        caught(env, result.map(|_| ()))
+    })
+    .map_err(|error| describe(&error))
 }
 
 pub(crate) fn set_sentry_enabled(enabled: bool) -> Result<(), String> {

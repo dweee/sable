@@ -21,7 +21,6 @@
     type SelectionScope,
   } from '#lib/personas/persona.js';
   import { usePersonaStore } from '#lib/personas/personas.svelte.js';
-  import { UserProfile } from '#lib/profile/user-profile.svelte.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
   import { AppLayout } from '#lib/ui/app-layout.svelte.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
@@ -35,6 +34,8 @@
   import PersonaMenu from './PersonaMenu.svelte';
   import { personaSpaces } from './persona-spaces.js';
   import { preferences } from '#lib/settings/preferences.svelte.js';
+  import { SwipeMenu } from '#lib/ui/swipe-menu.svelte.js';
+  import PersonaSwipeMenu, { ACCOUNT_ITEM } from './PersonaSwipeMenu.svelte';
 
   interface Props {
     roomId: string;
@@ -49,18 +50,36 @@
   let { roomId, onBeforeOpen, edit, shorthandHint }: Props = $props();
   const personas = usePersonaStore();
   const core = useCoreClient();
-  const ownProfile = new UserProfile(core, () => core.session?.user_id);
+  let ownProfile = $derived(core.profile(core.session?.user_id));
   let account = $derived.by(() => {
     const id = core.session?.user_id;
     if (!id) return null;
-    const profile = ownProfile.current;
+    const profile = ownProfile;
     return { id, name: profile?.display_name ?? id, avatarUrl: profile?.avatar_url ?? null };
   });
   const roomList = useRoomList();
   const appLayout = new AppLayout();
-
   let desktop = $derived(appLayout.current);
+
   let open = $state(false);
+
+  const swipeMenu = new SwipeMenu({
+    enabled: () => true,
+    onOpen: () => {
+      onBeforeOpen?.();
+      scope = personas.scopeFor(preferences.personaSelectionScope, roomId, spaces);
+      void personas.load();
+    },
+    onChoose: (id) => {
+      if (id === ACCOUNT_ITEM) {
+        choose(null);
+        return;
+      }
+      const persona = personas.personas.find((candidate) => candidate.id === id);
+      if (persona) choose(persona);
+    },
+  });
+
   let spaces = $derived(personaSpaces(roomList, roomId, page.params.spaceId));
   let hasSpace = $derived(spaces.target !== null);
 
@@ -247,6 +266,7 @@
     aria-expanded={open}
     data-state={open ? 'open' : 'closed'}
     onclick={openSheet}
+    {@attach swipeMenu.attach}
   >
     {@render buttonContent(active, activeAvatarUrl)}
   </IconButton>
@@ -269,6 +289,7 @@
       {account}
     />
   </BottomSheet>
+  <PersonaSwipeMenu menu={swipeMenu} personas={sortedPersonas} {selected} {account} />
 {/if}
 
 <style>

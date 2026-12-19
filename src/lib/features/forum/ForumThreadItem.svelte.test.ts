@@ -44,6 +44,7 @@ vi.mock('#lib/features/room/messages/message-scope.svelte.js', async () => {
   };
 });
 
+import { setPreference } from '#lib/settings/preferences.svelte.js';
 import ForumThreadItemHarness from './ForumThreadItemHarness.test.svelte';
 import { collectForumThreads, type ForumThread } from './forum-threads';
 import ForumThreadList from './ForumThreadListHarness.test.svelte';
@@ -153,6 +154,34 @@ test('uses the timeline context menu for a forum thread', async () => {
   expect(dialog).not.toHaveTextContent('Topic body');
 });
 
+test('offers the link of a post that carries exactly one', async () => {
+  const user = userEvent.setup();
+  const props = {
+    onOpen: vi.fn(),
+    canDelete: false,
+    onDelete: vi.fn(),
+    roomId: '!forum:example.org',
+    onCopyLink: vi.fn(),
+  };
+  const linked = '<a href="https://example.org/doc">the doc</a>';
+  const view = render(ForumThreadItemHarness, { ...props, thread: { ...thread, html: linked } });
+
+  await user.pointer({ keys: '[MouseRight]', target: card() });
+  const menu = await screen.findByRole('menu');
+  expect(within(menu).getByRole('menuitem', { name: 'Copy link address' })).toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  view.unmount();
+
+  render(ForumThreadItemHarness, {
+    ...props,
+    thread: { ...thread, html: `${linked} and <a href="https://example.org/other">another</a>` },
+  });
+  await user.pointer({ keys: '[MouseRight]', target: card() });
+  expect(
+    within(await screen.findByRole('menu')).queryByRole('menuitem', { name: 'Copy link address' })
+  ).toBeNull();
+});
+
 test('shows an untitled thread by its body and author', async () => {
   const user = userEvent.setup();
   const onOpen = vi.fn();
@@ -254,6 +283,26 @@ test('shows votes as text to someone who cannot react', () => {
 
   expect(within(card()).getByText('👍 2')).toBeInTheDocument();
   expect(within(card()).queryByRole('button', { name: /2 votes/ })).not.toBeInTheDocument();
+});
+
+test('hides the vote count on a single vote when turned off', () => {
+  setPreference('showSingleReactionCount', false);
+  try {
+    render(ForumThreadItemHarness, {
+      thread: { ...thread, votes: 1 },
+      onOpen: vi.fn(),
+      canDelete: false,
+      onDelete: vi.fn(),
+      roomId: '!forum:example.org',
+      onReact: vi.fn(),
+      onCopyLink: vi.fn(),
+    });
+
+    const vote = within(card()).getByRole('button', { name: 'Vote for this thread, 1 vote' });
+    expect(vote.textContent.trim()).toBe('👍');
+  } finally {
+    setPreference('showSingleReactionCount', true);
+  }
 });
 
 function noopCallbacks() {

@@ -435,6 +435,11 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   },
   installRoomCore: async ({ page }, use) => {
     await use((mode) => installRoomCore(page, mode));
+    if (page.isClosed()) return;
+    const unhandled = await page
+      .evaluate(() => ('__e2eUnhandled' in window ? window.__e2eUnhandled : []))
+      .catch(() => []);
+    expect(unhandled, 'RPC methods the fake core has no handler for').toEqual([]);
   },
   app: async ({ page }, use) => {
     await use(new AppShell(page));
@@ -493,9 +498,15 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         registered.accessToken,
         registered.userId
       );
+      const spaceIds: string[] = [];
       for (const name of SPACE_NAMES) {
-        await account.createRoom({ name, isSpace: true });
+        spaceIds.push(await account.createRoom({ name, isSpace: true }));
       }
+      await account.request(
+        'PUT',
+        `client/v3/user/${encodeURIComponent(account.userId)}/account_data/in.cinny.spaces`,
+        { sidebar: spaceIds }
+      );
       await signInThroughUi(page, homeserver.baseUrl, username);
       return account;
     });

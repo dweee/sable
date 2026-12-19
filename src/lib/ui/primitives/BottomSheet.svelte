@@ -14,6 +14,7 @@
     closeLabel: string;
     handleColor?: string;
     handleOpacity?: number;
+    transparent?: boolean;
     background?: string;
     contentInset?: boolean;
     fullHeight?: boolean;
@@ -26,6 +27,7 @@
 
   let {
     open = $bindable(false),
+    transparent,
     label,
     closeLabel,
     handleColor = 'var(--surface-on-container)',
@@ -114,6 +116,7 @@
 
   function startContentDrag(event: PointerEvent): void {
     if (event.pointerType === 'touch') return;
+    if (event.target instanceof Element && event.target.closest(NO_DRAG)) return;
     startDrag(event);
   }
 
@@ -160,7 +163,6 @@
     let originY = 0;
     let moved = 0;
     let startHeight = 0;
-    let maxHeight = 0;
     const velocity = new Velocity();
 
     function start(event: TouchEvent): void {
@@ -196,14 +198,16 @@
         suppressClick = true;
         const sheet = node.closest('.dialog-content');
         startHeight = sheetHeight();
-        maxHeight = sheet ? Number.parseFloat(getComputedStyle(sheet).maxHeight) : startHeight;
+        const max = sheet ? Number.parseFloat(getComputedStyle(sheet).maxHeight) : Number.NaN;
+        // Grown to full height once and pushed back down, so following the finger moves the
+        // sheet without laying out its content (animated emotes included) on every frame.
+        liftedHeight = up && Number.isFinite(max) && max > startHeight ? max : null;
       }
       event.preventDefault();
       velocity.track(touch.clientY, event.timeStamp);
       moved = deltaY;
-      dragOffset = Math.max(0, deltaY);
-      // Growing instead of translating keeps the sheet on the bottom edge and its top on screen.
-      liftedHeight = deltaY < 0 && canExpand() ? Math.min(startHeight - deltaY, maxHeight) : null;
+      const lift = liftedHeight === null ? 0 : liftedHeight - startHeight;
+      dragOffset = Math.max(0, lift + Math.max(deltaY, -lift));
     }
 
     function end(): void {
@@ -259,15 +263,20 @@
     : dismissing
       ? 'sheet-dismissing'
       : 'sheet-settling'}
-  contentStyle={`${background ? `background: ${background};` : ''} ${fullHeight || expanded ? 'height: calc(100dvh - var(--safe-top) - var(--keyboard-overlap) - var(--space-300) * 2);' : liftedHeight !== null ? `height: ${String(liftedHeight)}px;` : ''} transform: translateY(${dismissing ? '100%' : `${String(dragOffset)}px`})`}
+  contentStyle={`${transparent ? 'border-color: transparent; box-shadow: none;' : ''} ${background || transparent ? `background: ${transparent ? 'transparent' : background};` : ''} ${fullHeight || expanded ? 'height: calc(100dvh - var(--safe-top) - var(--keyboard-overlap) - var(--space-300) * 2);' : liftedHeight !== null ? `height: ${String(liftedHeight)}px;` : ''} transform: translateY(${dismissing ? '100%' : `${String(dragOffset)}px`})`}
   {onOpenChange}
   {onOpenAutoFocus}
 >
   <div
     bind:this={body}
+    data-sable="bottom-sheet"
     class={[
       'sheet-body',
-      { 'content-inset': contentInset, expanded: expanded || liftedHeight !== null },
+      {
+        'content-inset': contentInset,
+        expanded: expanded || liftedHeight !== null,
+        collapsed: expandable && !expanded,
+      },
     ]}
     role="presentation"
     onclickcapture={contentClick}
@@ -291,7 +300,7 @@
       <span
         class="bottom-sheet-pill"
         aria-hidden="true"
-        style:background={handleColor}
+        style:background={transparent ? 'transparent' : handleColor}
         style:opacity={handleOpacity}
       ></span>
     </button>

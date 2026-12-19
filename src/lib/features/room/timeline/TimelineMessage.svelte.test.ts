@@ -48,6 +48,11 @@ import { clearThreadRepliesCache } from '#lib/rooms/thread-replies.js';
 afterEach(() => {
   clearThreadRepliesCache();
   resetTimelineItemTest();
+  core.profile.mockReturnValue(null);
+  vi.unstubAllGlobals();
+  setPreference('urlPreviews', false);
+  setPreference('readReceiptPlacement', 'message');
+  setPreference('hideReadReceipts', false);
 });
 
 test('places a connected reply preview above the sender header', async () => {
@@ -214,8 +219,6 @@ test('badges a message with its own readers, and only in that placement', async 
   setPreference('hideReadReceipts', true);
   await tick();
   expect(document.querySelector('.read-receipt-stack')).toBeNull();
-
-  setPreference('hideReadReceipts', false);
 });
 
 test('a deleted message keeps its receipts on the tombstone line', async () => {
@@ -302,7 +305,6 @@ test('the receipt dialog lists readers of later messages, not only the badge', a
   expect(listed.some((row) => row.includes('Carol'))).toBe(true);
 
   instance.unmount();
-  vi.unstubAllGlobals();
 });
 
 test('keeps the sender header for an ordinary message', async () => {
@@ -506,7 +508,7 @@ test('wraps non-text messages in a bubble in bubble layout', async () => {
 });
 
 test('uses the sender profile name color in every message layout', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     name_color_light: '#2f5a1f',
     name_color_dark: '#9fd07c',
   });
@@ -525,7 +527,7 @@ test('uses the sender profile name color in every message layout', async () => {
 });
 
 test('exposes the default sender colour on the whole message for themes', async () => {
-  core.userProfile.mockResolvedValue({ name_color_light: null, name_color_dark: null });
+  core.profile.mockReturnValue({ name_color_light: null, name_color_dark: null });
   render(TimelineItemHarness, { props: { core, item: { item: item(false), collapsed: false } } });
   await tick();
 
@@ -534,7 +536,7 @@ test('exposes the default sender colour on the whole message for themes', async 
 });
 
 test('falls back to the role colour when the sender profile has none', async () => {
-  core.userProfile.mockResolvedValue({ name_color_light: null, name_color_dark: null });
+  core.profile.mockReturnValue({ name_color_light: null, name_color_dark: null });
   render(TimelineItemHarness, {
     props: {
       core,
@@ -554,12 +556,10 @@ test.each(['connected', 'compact', 'expanded'] as const)(
   'colours a %s reply name from the replied-to sender profile',
   async (replyPreviewStyle) => {
     setPreference('replyPreviewStyle', replyPreviewStyle);
-    core.userProfile.mockImplementation((userId: string) =>
-      Promise.resolve(
-        userId === '@bob:example.org'
-          ? { name_color_light: '#2244aa', name_color_dark: '#88aaff' }
-          : { name_color_light: null, name_color_dark: null }
-      )
+    core.profile.mockImplementation((userId: string) =>
+      userId === '@bob:example.org'
+        ? { name_color_light: '#2244aa', name_color_dark: '#88aaff' }
+        : { name_color_light: null, name_color_dark: null }
     );
     render(TimelineItemHarness, {
       props: { core, item: { item: replyItem(), collapsed: false } },
@@ -572,9 +572,7 @@ test.each(['connected', 'compact', 'expanded'] as const)(
     const name = document.querySelector<HTMLElement>('.reply-preview .reply-name');
     expect(name?.style.getPropertyValue('--name-color-on-light')).toBe('#2244aa');
     expect(name?.style.getPropertyValue('--name-color-on-dark')).toBe('#88aaff');
-    expect(core.userProfile).toHaveBeenCalledWith('@bob:example.org', false, {
-      signal: expect.any(AbortSignal) as AbortSignal,
-    });
+    expect(core.profile).toHaveBeenCalledWith('@bob:example.org');
   }
 );
 
@@ -730,7 +728,26 @@ test('renders a link preview for every link in a message', async () => {
     ).toEqual(['https://example.org/one', 'https://example.org/two']);
   });
   instance.unmount();
-  setPreference('urlPreviews', false);
+});
+
+test('an edited image shows the edited marker even without a caption', async () => {
+  const base = imageItem();
+  const media: TimelineItemView = {
+    ...base,
+    content: {
+      ...(base.content as Extract<TimelineItemView['content'], { kind: 'image' }>),
+      caption: null,
+      html: null,
+      edited: true,
+    },
+  };
+  const instance = render(TimelineItemHarness, {
+    props: { core, item: { item: media, collapsed: false, encrypted: false } },
+  });
+  await tick();
+
+  expect(document.querySelector('.media-edited .edited')?.textContent.trim()).toBe('(edited)');
+  instance.unmount();
 });
 
 test('a bridged attachment does not preview the link it came from', async () => {
@@ -756,7 +773,6 @@ test('a bridged attachment does not preview the link it came from', async () => 
     ).toEqual(['https://example.org/other']);
   });
   instance.unmount();
-  setPreference('urlPreviews', false);
 });
 
 test('a message whose embeds were removed renders none, bundled or found', async () => {
@@ -799,7 +815,6 @@ test('a message whose embeds were removed renders none, bundled or found', async
 
   expect(document.querySelector('.link-preview')).toBeNull();
   instance.unmount();
-  setPreference('urlPreviews', false);
 });
 
 test('whitelist-only entries preview only the selected links', async () => {
@@ -827,7 +842,6 @@ test('whitelist-only entries preview only the selected links', async () => {
     expect.objectContaining({ url: 'https://example.org/omitted' })
   );
   instance.unmount();
-  setPreference('urlPreviews', false);
 });
 
 test.each(['image', 'emote'] as const)('renders bundled previews on %s messages', async (kind) => {
@@ -850,7 +864,6 @@ test.each(['image', 'emote'] as const)('renders bundled previews on %s messages'
   });
   expect(core.rpc.messages.urlPreview).not.toHaveBeenCalledWith(expect.objectContaining({ url }));
   instance.unmount();
-  setPreference('urlPreviews', false);
 });
 
 test('compact layout shows the time alone and keeps the full date in its tooltip (#514)', async () => {

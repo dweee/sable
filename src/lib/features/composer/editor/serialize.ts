@@ -12,7 +12,12 @@ import {
 } from 'prosemirror-model';
 
 import type { OutgoingMentions } from '#lib/core/client.svelte.js';
-import { markdownToContent, markdownToDoc, receiverFormats } from '#lib/model/model.js';
+import {
+  markdownToContent,
+  markdownToDoc,
+  nativeMatrixUri,
+  receiverFormats,
+} from '#lib/model/model.js';
 import { matrixLinkHost } from '#lib/rooms/matrix-link.js';
 import type {
   ComposerContent,
@@ -361,7 +366,7 @@ function expandMfm(node: ProseMirrorNode): ProseMirrorNode {
   return node.copy(Fragment.fromArray(children));
 }
 
-function html(doc: ProseMirrorNode): string {
+function html(doc: ProseMirrorNode, convertMatrixLinks: boolean): string {
   const inert = document.implementation.createHTMLDocument('');
   const holder = inert.createElement('div');
   holder.append(
@@ -369,6 +374,13 @@ function html(doc: ProseMirrorNode): string {
   );
   for (const paragraph of holder.querySelectorAll('li > p:only-child, dd > p:only-child')) {
     paragraph.replaceWith(...paragraph.childNodes);
+  }
+  for (const anchor of convertMatrixLinks ? holder.querySelectorAll('a[href]') : []) {
+    const href = anchor.getAttribute('href') ?? '';
+    const uri = nativeMatrixUri(href, matrixLinkHost());
+    if (uri === null) continue;
+    if (anchor.textContent === href) anchor.textContent = uri;
+    anchor.setAttribute('href', uri);
   }
   for (const anchor of holder.querySelectorAll('a[data-org\\.matrix\\.msc4550\\.link]')) {
     if (anchor.textContent === anchor.getAttribute('href')) {
@@ -486,7 +498,10 @@ function imageSourcePacksOf(doc: ProseMirrorNode): ImageSourcePackReferenceView[
   return references;
 }
 
-export function serializeComposer(doc: ProseMirrorNode): ComposerMessage {
+export function serializeComposer(
+  doc: ProseMirrorNode,
+  convertMatrixLinks = true
+): ComposerMessage {
   const mentions = mentionsOf(doc);
   const source = withoutTrailingParagraph(normalizedBlocks(flattenRoomPings(doc)));
   const sourceWasPlain = isPlain(source);
@@ -515,7 +530,7 @@ export function serializeComposer(doc: ProseMirrorNode): ComposerMessage {
 
   return {
     body,
-    formatted: html(flat),
+    formatted: html(flat, convertMatrixLinks),
     mentions,
     ...(imageSourcePacks.length > 0 && { imageSourcePacks }),
   };
@@ -694,14 +709,14 @@ function spliceAtoms(node: ProseMirrorNode, atoms: ProseMirrorNode[]): ProseMirr
 }
 
 /** Plain-text mode: what was typed is the body, parsed as markdown for the HTML. */
-export function serializePlain(doc: ProseMirrorNode): ComposerMessage {
+export function serializePlain(doc: ProseMirrorNode, convertMatrixLinks = true): ComposerMessage {
   const imageSourcePacks = imageSourcePacksOf(doc);
   const { source, pills } = markdownSourceOf(doc);
   const {
     body,
     formatted_body: formatted,
     mentions,
-  } = markdownToContent(source, pills, matrixLinkHost());
+  } = markdownToContent(source, pills, matrixLinkHost(), convertMatrixLinks);
   return {
     body,
     formatted,

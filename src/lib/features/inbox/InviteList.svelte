@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import { tick, untrack } from 'svelte';
+  import { redact } from '#lib/privacy/redact.js';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import DotsThreeIcon from 'phosphor-svelte/lib/DotsThreeIcon';
   import LockSimpleIcon from 'phosphor-svelte/lib/LockSimpleIcon';
@@ -7,7 +11,6 @@
   import { useCoreClient } from '#lib/core/context.js';
   import MentionProfile from '#lib/features/room/members/MentionProfile.svelte';
   import { i18n } from '#lib/i18n.js';
-  import { UserProfile } from '#lib/profile/user-profile.svelte.js';
   import { dismissedInvites } from '#lib/rooms/dismissed-invites.svelte.js';
   import { InviteActions, isDeclining } from '#lib/rooms/invites.svelte.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -21,9 +24,8 @@
   import StatusBadge from '#lib/ui/primitives/StatusBadge.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import { toasts } from '#lib/ui/toasts.svelte.js';
-  import { DisplayNames } from './display-names.svelte';
   import InboxSectionHeader from './InboxSectionHeader.svelte';
-  import { pendingInvites } from './inbox';
+  import { pendingInvites, profileName } from './inbox';
   import {
     INVITE_GROUPS,
     type InviteGroup,
@@ -41,8 +43,6 @@
   const roomList = useRoomList();
   const core = useCoreClient();
   const answers = new InviteActions(core, roomList);
-  const names = new DisplayNames(core);
-  $effect(() => core.onProfileChanged(names.forget));
   const triage = new InviteTriage(core);
   const headingId = $props.id();
 
@@ -57,7 +57,7 @@
   );
   let groups = $derived.by(() => {
     const triaged = invites.map((room) =>
-      triageInvite(room, triage.get(room.room_id), (userId) => names.name(userId))
+      triageInvite(room, triage.get(room.room_id), (userId) => profileName(core, userId))
     );
     return INVITE_GROUPS.map((group) => ({
       group,
@@ -76,7 +76,7 @@
 
   let profileOpen = $state(false);
   let profileTarget = $state.raw<{ userId: string; anchor: HTMLElement } | null>(null);
-  const profile = new UserProfile(core, () => profileTarget?.userId);
+  let profile = $derived(core.profile(profileTarget?.userId));
 
   function openProfile(userId: string, anchor: HTMLElement): void {
     profileTarget = { userId, anchor };
@@ -86,6 +86,42 @@
   $effect(() => {
     triage.refresh(pending.map((invite) => invite.room_id));
   });
+
+  let focusRoom = $derived(page.url.searchParams.get('room'));
+  let highlighted = $state<string | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  let list = $state<HTMLElement>();
+
+  $effect(() => () => clearTimeout(highlightTimer));
+
+  $effect(() => {
+    const roomId = focusRoom;
+    if (roomId === null || !triage.ready || !list) return;
+    untrack(() => void focusInvite(roomId));
+  });
+
+  async function focusInvite(roomId: string): Promise<void> {
+    const url = new URL(page.url.href);
+    url.searchParams.delete('room');
+    // eslint-disable-next-line svelte/no-navigation-without-resolve -- rewrites the query of the current, already resolved URL
+    void goto(`${url.pathname}${url.search}`, { replace: true, reset: false });
+
+    const target = groups
+      .flatMap(({ members }) => members)
+      .find((invite) => invite.room.room_id === roomId);
+    if (!target) return;
+    if (target.group === 'spam') spamOpen = true;
+
+    await tick();
+    list
+      ?.querySelector(`[data-room-id="${CSS.escape(roomId)}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+    highlighted = roomId;
+    clearTimeout(highlightTimer);
+    highlightTimer = setTimeout(() => {
+      highlighted = null;
+    }, 3000);
+  }
 
   function setDismissed(roomId: string, next: boolean): void {
     const write = next ? dismissedInvites.dismiss(roomId) : dismissedInvites.restore(roomId);
@@ -115,7 +151,7 @@
 </script>
 
 {#if triage.ready && (invites.length > 0 || dismissed.length > 0)}
-  <section class="invites" aria-labelledby={headingId}>
+  <section class="invites" aria-labelledby={headingId} bind:this={list}>
     <InboxSectionHeader id={headingId} title={i18n.t('inbox.invites')} count={invites.length}>
       {#if dismissed.length > 0}
         <Button
@@ -230,7 +266,7 @@
     <ul class="senders">
       {#each blockSenders as sender (sender)}
         <li>
-          <span class="sender-name">{names.name(sender)}</span>
+          <span class="sender-name">{profileName(core, sender)}</span>
           <span class="sender-id">{sender}</span>
         </li>
       {/each}
@@ -244,7 +280,7 @@
     userId={profileTarget.userId}
     member={null}
     roomId=""
-    profile={profile.current}
+    {profile}
     anchor={profileTarget.anchor}
   />
 {/if}
@@ -253,9 +289,9 @@
   {@const room = invite.room}
   {@const name = room.display_name}
   {@const from = invite.inviter}
-  {@const fromName = from ? names.name(from) : null}
+  {@const fromName = from ? profileName(core, from) : null}
   {@const busy = answers.isAnswering(room.room_id)}
-  <li class="card">
+  <li class={['card', { highlighted: highlighted === room.room_id }]} data-room-id={room.room_id}>
     <div class="head">
       <Avatar
         id={room.room_id}
@@ -299,14 +335,14 @@
             </button>
           {/if}
           {#if room.canonical_alias}
-            <span class="alias">{room.canonical_alias}</span>
+            <span class="alias">{redact(room.canonical_alias)}</span>
           {/if}
         </p>
       </div>
     </div>
 
-    {#if room.topic}
-      <p class="topic">{room.topic}</p>
+    {#if room.topic_preview}
+      <p class="topic">{room.topic_preview}</p>
     {/if}
 
     {#if invite.reason}
@@ -336,15 +372,19 @@
         disabled={busy}
         onclick={() => {
           void answers.accept(room);
-        }}>{i18n.t('common.accept')}</Button
+        }}
       >
+        {i18n.t('common.accept')}
+      </Button>
       <Button
         variant="ghost"
         disabled={busy}
         onclick={() => {
           answers.decline(room);
-        }}>{i18n.t('common.decline')}</Button
+        }}
       >
+        {i18n.t('common.decline')}
+      </Button>
       <ActionMenu label={i18n.t('inbox.inviteOptions', { room: name })}>
         {#snippet trigger({ props })}
           <IconButton
@@ -528,6 +568,20 @@
     margin: 0;
     overflow-wrap: anywhere;
     white-space: pre-line;
+  }
+
+  .card.highlighted {
+    background: var(--primary-container);
+    border-color: var(--primary-main);
+    color: var(--primary-on-container);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .card {
+      transition:
+        background-color var(--motion-slow) var(--motion-easing-standard),
+        border-color var(--motion-slow) var(--motion-easing-standard);
+    }
   }
 
   .card :global(.reveal) {

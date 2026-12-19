@@ -97,12 +97,13 @@
   {/if}
 {/snippet}
 
-<div class={['settings-shell', { paged: !pages.desktop }]}>
+<div class={['settings-shell', { paged: !pages.desktop }]} data-sable="settings">
   <Dialog.Description class="screen-reader-only">{description}</Dialog.Description>
 
   {#if pages.showList || revealed}
     <aside
       class={['settings-nav', { 'settings-nav-paged': !pages.desktop, swiping: listSwipe.swiping }]}
+      data-sable="settings-nav"
       aria-label={label}
       style:transform={listSwipe.transform}
       bind:this={list}
@@ -114,9 +115,9 @@
       <div class="settings-title settings-nav-header">
         <Dialog.Title class="settings-heading">{@render heading()}</Dialog.Title>
         {#if !pages.desktop || !pages.openSection}
-          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}
-            ><XIcon /></IconButton
-          >
+          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}>
+            <XIcon />
+          </IconButton>
         {/if}
       </div>
       {@render nav({
@@ -130,6 +131,7 @@
   {#if pages.showContent && pages.openSection}
     <section
       class={['settings-content', { swiping: pageSwipe.swiping, swiped: revealed, entering }]}
+      data-sable="settings-content"
       aria-label={activeLabel}
       style:transform={pageSwipe.transform}
       bind:this={content}
@@ -143,9 +145,9 @@
     >
       {#if !pages.desktop}
         <div class="settings-title section-bar settings-nav-header">
-          <IconButton variant="ghost" size="small" label={backLabel} onclick={pageSwipe.dismiss}
-            ><ArrowLeftIcon class="mirror-rtl" /></IconButton
-          >
+          <IconButton variant="ghost" size="small" label={backLabel} onclick={pageSwipe.dismiss}>
+            <ArrowLeftIcon class="mirror-rtl" />
+          </IconButton>
           <Dialog.Title class="settings-heading">
             {#if outline.entries.length > 1}
               <SettingsJumpSheet {outline} title={activeLabel} />
@@ -153,15 +155,15 @@
               {activeLabel}
             {/if}
           </Dialog.Title>
-          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}
-            ><XIcon /></IconButton
-          >
+          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}>
+            <XIcon />
+          </IconButton>
         </div>
       {:else}
         <div class="close-bar">
-          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}
-            ><XIcon /></IconButton
-          >
+          <IconButton variant="ghost" size="small" label={closeLabel} onclick={onClose}>
+            <XIcon />
+          </IconButton>
         </div>
       {/if}
       {#key pages.openSection}

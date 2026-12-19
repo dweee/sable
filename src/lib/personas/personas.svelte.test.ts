@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 
 import type { CoreEvent, PersonaCatalogView, PersonaView } from '#src/generated/protocol';
 
@@ -6,6 +6,10 @@ import type { CoreClient } from '#lib/core/client.svelte.js';
 
 import { PersonaStore } from './personas.svelte.js';
 import { testPersona } from './persona.js';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function persona(id: string): PersonaView {
   return {
@@ -245,4 +249,49 @@ test('a failed pick keeps the overrides it would have cleared', async () => {
   await vi.waitFor(() => {
     expect(store.associationFor('!room')).toEqual(sel('a'));
   });
+});
+
+test('ready uses the stored catalog while the fetched one is pending', async () => {
+  const { rpc, store } = setup();
+  const stored = persona('stored');
+  rpc.list.mockImplementation(({ stored: storedOnly }: { stored?: boolean }) =>
+    storedOnly ? Promise.resolve(catalog([stored])) : new Promise(() => {})
+  );
+
+  await store.ready();
+
+  expect(store.personas).toEqual([stored]);
+  expect(rpc.list).toHaveBeenCalledWith({});
+});
+
+test('the fetched catalog replaces the stored one that landed first', async () => {
+  const { rpc, store } = setup();
+  const stored = persona('stored');
+  const fetched = persona('fetched');
+  const network = Promise.withResolvers<PersonaCatalogView>();
+  rpc.list.mockImplementation(({ stored: storedOnly }: { stored?: boolean }) =>
+    storedOnly ? Promise.resolve(catalog([stored])) : network.promise
+  );
+
+  await store.ready();
+  network.resolve(catalog([fetched]));
+
+  await vi.waitFor(() => {
+    expect(store.personas).toEqual([fetched]);
+  });
+});
+
+test('a stored catalog that lands after a pick cannot revert it', async () => {
+  const { rpc, store } = setup();
+  const stored = Promise.withResolvers<PersonaCatalogView>();
+  rpc.list.mockImplementation(({ stored: storedOnly }: { stored?: boolean }) =>
+    storedOnly ? stored.promise : new Promise(() => {})
+  );
+
+  const ready = store.ready();
+  await store.select(null, 'b');
+  stored.resolve(catalog([persona('a')]));
+  await ready;
+
+  expect(store.selectionFor(null)?.persona_id).toBe('b');
 });

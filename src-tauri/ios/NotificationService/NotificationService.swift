@@ -16,6 +16,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     private var activeElsewhere = false
     private var communication: INSendMessageIntent?
     private var important = false
+    private var interruption = UNNotificationInterruptionLevel.active
     private static let messageCategory = "sable-message"
     private static let inviteCategory = "sable-invite"
     private static let alertedAtKey = "sable_alerted_at"
@@ -46,6 +47,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         activeElsewhere = false
         communication = nil
         important = false
+        interruption = .active
         policyRoot = nil
         lock.unlock()
 
@@ -143,6 +145,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     self?.important = true
                     self?.lock.unlock()
                 }
+                if !invite {
+                    let level = Self.interruptionLevel(rendered["interruption"] as? String)
+                    self?.lock.lock()
+                    self?.interruption = level
+                    self?.lock.unlock()
+                }
                 if rendered["active_elsewhere"] as? Bool == true {
                     self?.lock.lock()
                     self?.activeElsewhere = true
@@ -175,6 +183,14 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     self?.finish(updated)
                 }
             }
+        }
+    }
+
+    private static func interruptionLevel(_ name: String?) -> UNNotificationInterruptionLevel {
+        switch name {
+        case "time_sensitive": return .timeSensitive
+        case "passive": return .passive
+        default: return .active
         }
     }
 
@@ -449,6 +465,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let activeElsewhere = self.activeElsewhere
         let intent = communication
         let important = self.important
+        let interruption = self.interruption
         communication = nil
         lock.unlock()
         guard let handler else { return }
@@ -471,11 +488,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         } else {
             cooling = false
         }
-        let quiet = !duplicates.isEmpty
-            || activeElsewhere
-            || cooling
-        // Dropping the alert needs the filtering entitlement. Without it the generic fallback stays visible.
-        if activeElsewhere || cooling { updated.interruptionLevel = .passive }
+        let quiet = !duplicates.isEmpty || cooling
+        updated.interruptionLevel = cooling ? .passive : quiet ? .active : interruption
         updated.relevanceScore = quiet ? 0.2 : important ? 1 : 0.5
         updated.sound = !quiet && root?.withCString { sable_push_sounds($0) } == true ? sound : nil
         if let stamp = quiet ? alertedAt : Optional(now) {
@@ -483,6 +497,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         if !duplicates.isEmpty {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: duplicates)
+        }
+        if activeElsewhere {
+            let dropped = UNMutableNotificationContent()
+            dropped.badge = updated.badge
+            handler(dropped)
+            return
         }
         handler(intent.flatMap { intent in
             do {

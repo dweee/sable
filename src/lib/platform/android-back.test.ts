@@ -26,9 +26,15 @@ describe('androidBackAction', () => {
 });
 
 describe('installAndroidBack', () => {
+  const listen = vi.fn<(type: string, listener: () => void) => void>();
+  const unlisten = vi.fn<(type: string, listener: () => void) => void>();
   const stubHistory = (canGoBack: boolean) => {
     const back = vi.fn();
-    vi.stubGlobal('window', { navigation: { canGoBack } });
+    listen.mockClear();
+    unlisten.mockClear();
+    vi.stubGlobal('window', {
+      navigation: { canGoBack, addEventListener: listen, removeEventListener: unlisten },
+    });
     vi.stubGlobal('history', { back, length: 1 });
     return back;
   };
@@ -49,11 +55,36 @@ describe('installAndroidBack', () => {
     expect(goHome).not.toHaveBeenCalled();
   });
 
+  it('goes up a level before touching history', () => {
+    const back = stubHistory(true);
+    const goHome = vi.fn();
+    installAndroidBack({
+      pathname: () => '/rooms/a',
+      homePath: '/rooms',
+      goHome,
+      goUp: () => true,
+    });
+    expect(window.__sableAndroidBack?.()).toBe(true);
+    expect(back).not.toHaveBeenCalled();
+    expect(goHome).not.toHaveBeenCalled();
+  });
+
+  it('goes home rather than up when a cold start has nothing behind it', () => {
+    const back = stubHistory(false);
+    const goHome = vi.fn();
+    const goUp = vi.fn(() => true);
+    installAndroidBack({ pathname: () => '/rooms/a', homePath: '/rooms', goHome, goUp });
+    expect(window.__sableAndroidBack?.()).toBe(true);
+    expect(goHome).toHaveBeenCalledOnce();
+    expect(goUp).not.toHaveBeenCalled();
+    expect(back).not.toHaveBeenCalled();
+  });
+
   it('goes home from a cold-start room and then lets the app leave', () => {
     const back = stubHistory(false);
     const goHome = vi.fn();
     let pathname = '/rooms/a';
-    installAndroidBack({ pathname: () => pathname, homePath: '/rooms', goHome });
+    installAndroidBack({ pathname: () => pathname, homePath: '/rooms', goHome, goUp: () => false });
     expect(window.__sableAndroidBack?.()).toBe(true);
     expect(goHome).toHaveBeenCalledOnce();
     pathname = '/rooms';
@@ -67,11 +98,37 @@ describe('installAndroidBack', () => {
       pathname: () => '/',
       homePath: '/rooms',
       goHome: vi.fn(),
+      goUp: () => false,
     });
     const next = () => true;
     window.__sableAndroidBack = next;
     cleanup();
     expect(window.__sableAndroidBack).toBe(next);
     delete window.__sableAndroidBack;
+  });
+
+  it('tells the shell whether the page will handle back', () => {
+    const setHandled = vi.fn();
+    stubHistory(false);
+    window.__sableAndroidBackGesture = { setHandled };
+    let pathname = '/rooms/a';
+    installAndroidBack({ pathname: () => pathname, homePath: '/rooms', goHome: vi.fn() });
+    expect(setHandled).toHaveBeenLastCalledWith(true);
+    pathname = '/rooms';
+    const report = listen.mock.calls[0][1];
+    report();
+    expect(setHandled).toHaveBeenLastCalledWith(false);
+  });
+
+  it('stops listening for navigation on cleanup', () => {
+    stubHistory(true);
+    const cleanup = installAndroidBack({
+      pathname: () => '/',
+      homePath: '/rooms',
+      goHome: vi.fn(),
+    });
+    const [type, report] = listen.mock.calls[0];
+    cleanup();
+    expect(unlisten).toHaveBeenCalledWith(type, report);
   });
 });

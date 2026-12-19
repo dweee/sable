@@ -22,14 +22,14 @@ use super::content::content;
 use super::discover::{Discovered, ModeInfo, discover};
 use super::keys::{self, KeyDistributor, Rolled};
 use super::membership::{self, CallMember, StickyMemberships};
-use super::{HANGUP_DELAY, USE_KEY_DELAY, sfu, sticky};
+use super::{HANGUP_DELAY, USE_KEY_DELAY, reactions, sfu, sticky};
+use crate::CallSession;
 use crate::SignedIn;
 use crate::api::calls::JoinOk;
 use crate::protocol::{
     CallBackendView, CallIntent, CallMemberView, CallMode, CallSessionId, CoreEvent, RpcCode,
     RpcError,
 };
-use crate::{CallSession, Core};
 
 const UPDATE_INTERVAL: Duration = Duration::from_secs(5);
 const UNRESOLVED_KEY_REPORT_MS: u64 = 30_000;
@@ -37,7 +37,6 @@ const SILENT_MEMBER_REPORT_MS: u64 = 10_000;
 const RENEW_INTERVAL_MS: u64 = 600_000;
 const STICKY_RENEW_INTERVAL_MS: u64 = 3_300_000;
 const SLOT_CHECK_INTERVAL_MS: u64 = 5_000;
-const PUBLISHER_RETRY_MS: u64 = 30_000;
 
 struct PendingKey {
     sender: OwnedUserId,
@@ -68,7 +67,6 @@ pub(crate) struct State {
     slot_closed: bool,
     slot_closed_midcall: bool,
     slot_checked_ms: u64,
-    publisher_attempt_ms: u64,
 }
 
 impl State {
@@ -125,7 +123,6 @@ impl State {
             slot_closed,
             slot_closed_midcall: false,
             slot_checked_ms: crate::now_ms(),
-            publisher_attempt_ms: 0,
         }
     }
 
@@ -145,7 +142,7 @@ impl State {
         id: &'a str,
     ) -> impl Iterator<Item = (&'a CallMember, &'a str)> {
         self.members.iter().filter_map(move |member| {
-            let focus = member_service(member, &self.members)?;
+            let focus = member_service(member)?;
             (focus_backend_id(room_id, &self.own, member, focus) == id).then_some((member, focus))
         })
     }
@@ -230,27 +227,8 @@ fn hashed_id(parts: &[&str]) -> String {
     STANDARD_NO_PAD.encode(Sha256::digest(Value::from(parts).to_string().as_bytes()))
 }
 
-fn member_service<'a>(member: &'a CallMember, members: &'a [CallMember]) -> Option<&'a str> {
-    // Only JWT services follow the oldest membership.
-    if member.mode != CallMode::Legacy
-        || member
-            .foci
-            .first()
-            .is_some_and(|focus| membership::is_sfu_url(focus))
-    {
-        return member.foci.first().map(String::as_str);
-    }
-    let mut owners: Vec<&CallMember> = members.iter().collect();
-    owners.sort_by_key(|entry| entry.created_ts);
-    owners
-        .iter()
-        .find_map(|entry| {
-            entry
-                .foci
-                .first()
-                .filter(|focus| !membership::is_sfu_url(focus))
-        })
-        .map(String::as_str)
+fn member_service(member: &CallMember) -> Option<&str> {
+    member.foci.first().map(String::as_str)
 }
 
 async fn provision_focus(
@@ -361,6 +339,31 @@ async fn send_delayed_leave(
     .await
 }
 
+fn slot_error(core: &crate::Core, blocked: super::SlotBlocked) -> RpcError {
+    use crate::protocol::RpcCode;
+    match blocked {
+        super::SlotBlocked::NotAllowed => {
+            tracing::info!(
+                context = "join_call",
+                "no open call slot and no permission to open one"
+            );
+            RpcCode::Denied.into()
+        }
+        super::SlotBlocked::Unsupported => {
+            tracing::info!(
+                context = "join_call",
+                "the open call slot uses an unknown encryption"
+            );
+            RpcCode::Unsupported.into()
+        }
+        super::SlotBlocked::Unknown => {
+            tracing::warn!(context = "join_call", "the call slot could not be read");
+            RpcCode::Unavailable.into()
+        }
+        super::SlotBlocked::Send(error) => core.rpc_error("join_call", &error),
+    }
+}
+
 async fn publish(
     signed_in: &SignedIn,
     room: &Room,
@@ -372,8 +375,8 @@ async fn publish(
     let core = signed_in.core();
     let state_key = state_key(room, own);
     let delay = if own.mode == CallMode::Matrix2 {
-        if !super::ensure_open_slot(room, encrypted, own.wire).await {
-            return Err(core.failed("join_call", "no compatible open RTC slot"));
+        if let Err(blocked) = super::ensure_open_slot(room, encrypted, own.wire).await {
+            return Err(slot_error(core, blocked));
         }
         let support = signed_in.delayed_events_support().await.unwrap_or_default();
         if support.any() {
@@ -452,11 +455,6 @@ async fn publish_elsewhere(
         return None;
     }
     let moved = CallMember {
-        mode: if own.mode == CallMode::Legacy {
-            CallMode::Compatibility
-        } else {
-            own.mode
-        },
         foci: vec![service.clone()],
         identity: if membership::is_sfu_url(&service) {
             membership::stable_identity(
@@ -520,7 +518,6 @@ async fn publish_where_allowed(
 
 fn join_handlers(
     core: &SignedIn,
-    generation: u64,
     session: CallSessionId,
     room: &Room,
     state: &Arc<parking_lot::Mutex<State>>,
@@ -536,22 +533,21 @@ fn join_handlers(
         state.clone(),
         wake.clone(),
     ));
+    handlers.push(watch_reactions(
+        core,
+        &client,
+        session,
+        &room_id,
+        state.clone(),
+    ));
     if encrypt_media {
-        handlers.extend(watch_keys(
-            core.core(),
-            &client,
-            generation,
-            session,
-            room_id,
-            state.clone(),
-        ));
+        handlers.extend(watch_keys(core, &client, session, room_id, state.clone()));
     }
     (wake, handlers)
 }
 
 async fn confirm_join(
     core: &SignedIn,
-    generation: u64,
     session: CallSessionId,
     room: &Room,
     state: &parking_lot::Mutex<State>,
@@ -569,7 +565,7 @@ async fn confirm_join(
             identity: provision.identity.clone(),
         },
     );
-    if refresh(core, generation, session, room, state).await != Refreshed::Current {
+    if refresh(core, session, room, state).await != Refreshed::Current {
         return None;
     }
     let (backends, was_running) = {
@@ -636,7 +632,6 @@ pub(super) async fn join(
     intent: Option<CallIntent>,
 ) -> Result<JoinOk, RpcError> {
     let core = signed_in.core();
-    let generation = signed_in.generation();
     let room = signed_in.room(&room_id)?;
     let encrypt_media = core.room_is_encrypted(&room).await?;
     let session = CallSessionId(core.allocate_subscription().0);
@@ -650,8 +645,7 @@ pub(super) async fn join(
         encrypt_media,
     )
     .await?;
-    let (wake, handlers) =
-        join_handlers(signed_in, generation, session, &room, &state, encrypt_media);
+    let (wake, handlers) = join_handlers(signed_in, session, &room, &state, encrypt_media);
     let (
         own,
         Published {
@@ -665,13 +659,12 @@ pub(super) async fn join(
         state.lock().slot_closed = false;
     }
     let (mode, state_key) = (own.mode, state_key(&room, &own));
-    if !core.is_current(generation) {
+    if !signed_in.is_current() {
         abort_join(signed_in, &room, &own, delay, postpone).await;
         return Err(RpcCode::NotLoggedIn.into());
     }
     let Some((publisher_id, backends)) = confirm_join(
         signed_in,
-        generation,
         session,
         &room,
         &state,
@@ -685,7 +678,7 @@ pub(super) async fn join(
     };
     let mut calls = signed_in.state().calls.lock().await;
     // The teardown hangs up only the calls it drained before this one.
-    if !core.is_current(generation) || signed_in.has_ended() {
+    if !signed_in.is_current() || signed_in.has_ended() {
         drop(calls);
         abort_join(signed_in, &room, &own, delay, postpone).await;
         return Err(RpcCode::NotLoggedIn.into());
@@ -696,7 +689,6 @@ pub(super) async fn join(
     let updates = updates(
         UpdateContext {
             core: signed_in.clone(),
-            generation,
             session,
             room,
             state: state.clone(),
@@ -722,7 +714,7 @@ pub(super) async fn join(
     drop(calls);
     signed_in.reapply_app_activity().await;
     signed_in.refresh_presence().await;
-    if !core.is_current(generation) {
+    if !signed_in.is_current() {
         return Err(RpcCode::NotLoggedIn.into());
     }
     Ok(join_ok(
@@ -797,6 +789,7 @@ enum Refreshed {
     Current,
     Absent,
     Ended,
+    SlotClosed,
 }
 
 async fn current_members(
@@ -823,6 +816,13 @@ async fn current_members(
             return Err(Refreshed::Ended);
         }
         state.own_observed |= present;
+        let observed = members
+            .iter()
+            .find(|member| member.is_own(&state.own.user_id, state.own.own_device_id()))
+            .and_then(|member| member.event_id.clone());
+        if observed.is_some() {
+            state.own.event_id = observed;
+        }
         state.own.clone()
     };
     members.retain(|member| {
@@ -869,7 +869,7 @@ fn wanted_backends(
 ) -> BTreeMap<String, (String, Option<OwnedServerName>)> {
     let mut wanted = BTreeMap::new();
     for member in verified {
-        if let Some(service) = member_service(member, verified) {
+        if let Some(service) = member_service(member) {
             wanted.insert(
                 focus_backend_id(&room.room_id().to_owned(), own, member, service),
                 (
@@ -893,39 +893,24 @@ fn wanted_backends(
 
 async fn refresh(
     signed_in: &SignedIn,
-    generation: u64,
     session: CallSessionId,
     room: &Room,
     shared: &parking_lot::Mutex<State>,
 ) -> Refreshed {
-    let core = signed_in.core();
     recheck_slot(room, shared).await;
     if shared.lock().slot_closed_midcall {
-        return Refreshed::Ended;
+        return Refreshed::SlotClosed;
     }
     let (members, own) = match current_members(room, shared).await {
         Ok(current) => current,
         Err(outcome) => return outcome,
     };
-    let mut verified = verified_members(room, members, &own).await;
-    let own = if own.mode == CallMode::Legacy {
-        let own = follow_oldest_focus(room, shared, own, &verified).await;
-        if let Some(entry) = verified
-            .iter_mut()
-            .find(|member| member.is_own(&own.user_id, own.own_device_id()))
-        {
-            entry.clone_from(&own);
-        }
-        own
-    } else {
-        own
-    };
+    let verified = verified_members(room, members, &own).await;
     let wanted = wanted_backends(room, &verified, &own);
     let missing = {
         let mut state = shared.lock();
         set_members(
-            core,
-            generation,
+            signed_in,
             session,
             &room.room_id().to_owned(),
             &mut state,
@@ -939,13 +924,7 @@ async fn refresh(
         } = &mut *state;
         backend_aliases
             .retain(|id, target| wanted.contains_key(id) && backends.contains_key(target));
-        emit_pending(
-            core,
-            generation,
-            session,
-            &room.room_id().to_owned(),
-            &mut state,
-        );
+        emit_pending(signed_in, session, &room.room_id().to_owned(), &mut state);
         wanted
             .into_iter()
             .filter(|(id, _)| {
@@ -954,14 +933,13 @@ async fn refresh(
             .map(|(id, (url, server))| (id, url, server))
             .collect::<Vec<_>>()
     };
-    provision_missing(core, generation, session, room, shared, &own, missing).await;
-    publish_update(signed_in, generation, session, room, shared).await;
+    provision_missing(signed_in, session, room, shared, &own, missing).await;
+    publish_update(signed_in, session, room, shared).await;
     Refreshed::Current
 }
 
 fn set_members(
-    core: &Core,
-    generation: u64,
+    core: &SignedIn,
     session: CallSessionId,
     room_id: &OwnedRoomId,
     state: &mut State,
@@ -981,7 +959,7 @@ fn set_members(
         }) else {
             continue;
         };
-        let Some(service) = member_service(member, &state.members) else {
+        let Some(service) = member_service(member) else {
             continue;
         };
         let backend_id = state.connected_backend_id(room_id, member, service);
@@ -996,17 +974,14 @@ fn set_members(
             state
                 .latest_keys
                 .insert((member.identity.clone(), index), (sent_ts, key));
-            core.emit_if_current(
-                generation,
-                CoreEvent::CallEncryptionKey {
-                    session,
-                    identity: member.identity.clone(),
-                    backend_id: Some(backend_id.clone()),
-                    key_index: index,
-                    key: encoded,
-                    own: false,
-                },
-            );
+            core.emit_if_current(CoreEvent::CallEncryptionKey {
+                session,
+                identity: member.identity.clone(),
+                backend_id: Some(backend_id.clone()),
+                key_index: index,
+                key: encoded,
+                own: false,
+            });
         }
     }
 }
@@ -1036,8 +1011,7 @@ async fn recheck_slot(room: &Room, shared: &parking_lot::Mutex<State>) {
 }
 
 async fn provision_missing(
-    core: &Arc<Core>,
-    generation: u64,
+    core: &SignedIn,
     session: CallSessionId,
     room: &Room,
     shared: &parking_lot::Mutex<State>,
@@ -1085,75 +1059,20 @@ async fn provision_missing(
                     },
                 );
             }
-            Ok(_) | Err(_) => core.emit_if_current(
-                generation,
-                CoreEvent::CallSignalingError {
-                    session,
-                    stage: crate::protocol::CallSignalingStage::Provision,
-                    fatal: false,
-                },
-            ),
+            Ok(_) | Err(_) => core.emit_if_current(CoreEvent::CallSignalingError {
+                session,
+                stage: crate::protocol::CallSignalingStage::Provision,
+                fatal: false,
+            }),
         }
     }
 }
 
-async fn follow_oldest_focus(
-    room: &Room,
-    shared: &parking_lot::Mutex<State>,
-    own: CallMember,
-    members: &[CallMember],
-) -> CallMember {
-    let Some(target) = member_service(&own, members).map(ToOwned::to_owned) else {
-        return own;
-    };
-    if own
-        .foci
-        .first()
-        .is_some_and(|current| same_service(current, &target))
-    {
-        return own;
+pub(super) async fn confirm_own_key(state: &parking_lot::Mutex<State>, key_index: u8) {
+    let distributor = state.lock().distributor.clone();
+    if let Some(distributor) = distributor {
+        distributor.lock().await.confirm_in_use(key_index);
     }
-    let now = crate::now_ms();
-    let intent = {
-        let mut state = shared.lock();
-        if now.saturating_sub(state.publisher_attempt_ms) < PUBLISHER_RETRY_MS {
-            return own;
-        }
-        state.publisher_attempt_ms = now;
-        state.intent
-    };
-    let provision = match sfu::provision(room, &target, own.own_device_id()).await {
-        Ok(provision) if provision.identity == own.identity && provision.can_publish => provision,
-        Ok(_) => {
-            tracing::warn!("the oldest member's focus will not let this device publish");
-            return own;
-        }
-        Err(error) => {
-            tracing::warn!(%error, "could not provision the oldest member's focus");
-            return own;
-        }
-    };
-    let moved = CallMember {
-        foci: vec![target.clone()],
-        ..own.clone()
-    };
-    if let Err(error) = publish_membership(room, &moved, intent).await {
-        tracing::warn!(%error, "could not move the call membership to the oldest member's focus");
-        return own;
-    }
-    let id = backend_id(&room.room_id().to_owned(), &target);
-    let mut state = shared.lock();
-    state.own.foci.clone_from(&moved.foci);
-    state.backends.insert(
-        id.clone(),
-        CallBackendView {
-            id,
-            url: provision.url,
-            jwt: provision.jwt,
-            identity: provision.identity,
-        },
-    );
-    moved
 }
 
 pub(super) async fn set_own_flag(
@@ -1165,7 +1084,7 @@ pub(super) async fn set_own_flag(
 ) -> Result<(), matrix_sdk::Error> {
     // Held across the publish, so a hangup cannot leave between the check and the republish.
     let delay = delay.lock().await;
-    if !delay.active {
+    if matches!(*delay, super::DelayState::Left) {
         return Ok(());
     }
     let (own, intent) = {
@@ -1183,57 +1102,38 @@ pub(super) async fn set_own_flag(
     Ok(())
 }
 
-fn emit_members(
-    core: &Core,
-    generation: u64,
-    session: CallSessionId,
-    room_id: &OwnedRoomId,
-    state: &mut State,
-) {
+fn emit_members(core: &SignedIn, session: CallSessionId, room_id: &OwnedRoomId, state: &mut State) {
     let mut views = super::member_views(&state.members, &state.unverified_devices);
     for (view, member) in views.iter_mut().zip(&state.members) {
-        view.backend_id = member_service(member, &state.members)
+        view.backend_id = member_service(member)
             .map(|service| state.connected_backend_id(room_id, member, service));
     }
     if state.emitted_members.as_ref() != Some(&views) {
         state.emitted_members = Some(views.clone());
-        core.emit_if_current(
-            generation,
-            CoreEvent::CallMembers {
-                session,
-                members: views,
-            },
-        );
+        core.emit_if_current(CoreEvent::CallMembers {
+            session,
+            members: views,
+        });
     }
 }
 
 fn emit_roster(
-    core: &Arc<Core>,
-    generation: u64,
+    core: &SignedIn,
     session: CallSessionId,
     room: &Room,
     shared: &parking_lot::Mutex<State>,
 ) -> (Vec<CallMember>, Option<Arc<Mutex<KeyDistributor>>>, String) {
     let mut state = shared.lock();
-    emit_members(
-        core,
-        generation,
-        session,
-        &room.room_id().to_owned(),
-        &mut state,
-    );
+    emit_members(core, session, &room.room_id().to_owned(), &mut state);
     let publisher_id = publisher_backend_id(&room.room_id().to_owned(), &state.own);
     report_silent_members(&mut state, crate::now_ms());
     state.revision = state.revision.saturating_add(1);
-    core.emit_if_current(
-        generation,
-        CoreEvent::CallBackends {
-            session,
-            revision: state.revision,
-            publisher_id: publisher_id.clone(),
-            backends: state.backends.values().cloned().collect(),
-        },
-    );
+    core.emit_if_current(CoreEvent::CallBackends {
+        session,
+        revision: state.revision,
+        publisher_id: publisher_id.clone(),
+        backends: state.backends.values().cloned().collect(),
+    });
     (
         state.members.clone(),
         state.distributor.clone(),
@@ -1271,14 +1171,11 @@ fn log_rolled(rolled: &Rolled, members: usize) {
 
 async fn publish_update(
     signed_in: &SignedIn,
-    generation: u64,
     session: CallSessionId,
     room: &Room,
     shared: &parking_lot::Mutex<State>,
 ) {
-    let core = signed_in.core();
-    let (verified, distributor, publisher_id) =
-        emit_roster(core, generation, session, room, shared);
+    let (verified, distributor, publisher_id) = emit_roster(signed_in, session, room, shared);
     let Some(distributor) = distributor else {
         return;
     };
@@ -1302,13 +1199,13 @@ async fn publish_update(
             own: true,
         };
         if first {
-            core.emit_if_current(generation, event);
+            signed_in.emit_if_current(event);
         } else {
-            let core = Arc::clone(core);
+            let emitter = signed_in.clone();
             signed_in.track_session_task(
                 spawn(async move {
                     matrix_sdk::sleep::sleep(USE_KEY_DELAY).await;
-                    core.emit_if_current(generation, event);
+                    emitter.emit_if_current(event);
                 })
                 .abort_on_drop(),
             );
@@ -1318,36 +1215,34 @@ async fn publish_update(
 
 pub(super) fn terminate(
     core: &SignedIn,
-    generation: u64,
     session: CallSessionId,
     stage: crate::protocol::CallSignalingStage,
 ) {
+    leave_then_emit(
+        core,
+        session,
+        CoreEvent::CallSignalingError {
+            session,
+            stage,
+            fatal: true,
+        },
+    );
+}
+
+fn leave_then_emit(core: &SignedIn, session: CallSessionId, event: CoreEvent) {
     let core = core.clone();
     core.clone().track_session_task(
         spawn(async move {
             if let Err(error) = core.leave_call(session).await {
-                tracing::warn!("could not leave the call after a signaling error: {error:?}");
+                tracing::warn!("could not leave the call: {error:?}");
             }
-            core.core().emit_if_current(
-                generation,
-                CoreEvent::CallSignalingError {
-                    session,
-                    stage,
-                    fatal: true,
-                },
-            );
+            core.emit_if_current(event);
         })
         .abort_on_drop(),
     );
 }
 
-fn emit_pending(
-    core: &Core,
-    generation: u64,
-    session: CallSessionId,
-    room_id: &OwnedRoomId,
-    state: &mut State,
-) {
+fn emit_pending(core: &SignedIn, session: CallSessionId, room_id: &OwnedRoomId, state: &mut State) {
     let pending = std::mem::take(&mut state.pending_keys);
     for pending in pending {
         let member = state.members.iter().find(|member| {
@@ -1358,7 +1253,7 @@ fn emit_pending(
                         && member.member_id.as_deref() == pending.content.member_id()))
         });
         if let Some(member) = member
-            && let Some(service) = member_service(member, &state.members)
+            && let Some(service) = member_service(member)
             && let Some(payload) = pending.content.key()
         {
             let slot = (member.identity.clone(), payload.index);
@@ -1384,17 +1279,14 @@ fn emit_pending(
             if pending.reported {
                 tracing::warn!("a call media key resolved after {waited}ms");
             }
-            core.emit_if_current(
-                generation,
-                CoreEvent::CallEncryptionKey {
-                    session,
-                    identity: member.identity.clone(),
-                    backend_id: Some(state.connected_backend_id(room_id, member, service)),
-                    key_index: payload.index,
-                    key: payload.key.clone(),
-                    own: false,
-                },
-            );
+            core.emit_if_current(CoreEvent::CallEncryptionKey {
+                session,
+                identity: member.identity.clone(),
+                backend_id: Some(state.connected_backend_id(room_id, member, service)),
+                key_index: payload.index,
+                key: payload.key.clone(),
+                own: false,
+            });
         } else {
             let mut pending = pending;
             if !pending.reported
@@ -1465,7 +1357,7 @@ fn unresolved_reason(pending: &PendingKey, members: &[CallMember]) -> &'static s
     }) else {
         return "the member id does not match the sticky membership";
     };
-    if member_service(member, members).is_none() {
+    if member_service(member).is_none() {
         return "the member has no focus";
     }
     "unknown"
@@ -1473,8 +1365,7 @@ fn unresolved_reason(pending: &PendingKey, members: &[CallMember]) -> &'static s
 
 #[derive(Clone)]
 struct KeySink {
-    core: Arc<Core>,
-    generation: u64,
+    core: SignedIn,
     session: CallSessionId,
     room_id: OwnedRoomId,
     state: Arc<parking_lot::Mutex<State>>,
@@ -1505,13 +1396,7 @@ fn cross_signed_device(
         (None, None) => false,
     };
     if changed {
-        emit_members(
-            &sink.core,
-            sink.generation,
-            sink.session,
-            &sink.room_id,
-            &mut state,
-        );
+        emit_members(&sink.core, sink.session, &sink.room_id, &mut state);
     }
     device
 }
@@ -1568,7 +1453,6 @@ fn receive_call_key(
     };
     let KeySink {
         core,
-        generation,
         session,
         room_id,
         state,
@@ -1606,20 +1490,18 @@ fn receive_call_key(
         received: crate::now_ms(),
         reported: false,
     });
-    emit_pending(&core, generation, session, &room_id, &mut state);
+    emit_pending(&core, session, &room_id, &mut state);
 }
 
 fn watch_keys(
-    core: &Arc<Core>,
+    core: &SignedIn,
     client: &Client,
-    generation: u64,
     session: CallSessionId,
     room_id: OwnedRoomId,
     state: Arc<parking_lot::Mutex<State>>,
 ) -> Vec<EventHandlerDropGuard> {
     let sink = KeySink {
         core: core.clone(),
-        generation,
         session,
         room_id,
         state,
@@ -1676,6 +1558,48 @@ fn watch_members(
     client.event_handler_drop_guard(handle)
 }
 
+fn watch_reactions(
+    core: &SignedIn,
+    client: &Client,
+    session: CallSessionId,
+    room_id: &OwnedRoomId,
+    state: Arc<parking_lot::Mutex<State>>,
+) -> EventHandlerDropGuard {
+    let core = core.clone();
+    let handle =
+        client.add_room_event_handler(room_id, move |event: reactions::SyncCallReactionEvent| {
+            let core = core.clone();
+            let state = state.clone();
+            async move {
+                let Some(event) = event.as_original() else {
+                    return;
+                };
+                let sent = u64::from(event.origin_server_ts.get());
+                if crate::now_ms().saturating_sub(sent) > reactions::MAX_AGE_MS {
+                    return;
+                }
+                let accepted =
+                    reactions::accept(&state.lock().members, &event.sender, &event.content);
+                if let Some(reactions::AcceptedReaction {
+                    device_id,
+                    emoji,
+                    sound,
+                }) = accepted
+                {
+                    core.emit_if_current(CoreEvent::CallReaction {
+                        session,
+                        user_id: event.sender.clone(),
+                        device_id,
+                        emoji,
+                        name: event.content.name.clone(),
+                        sound,
+                    });
+                }
+            }
+        });
+    client.event_handler_drop_guard(handle)
+}
+
 fn watch_redactions(
     client: &Client,
     room_id: &OwnedRoomId,
@@ -1716,23 +1640,21 @@ async fn refresh_encrypted_hangup(
         return;
     }
     let mut delay = delay.lock().await;
-    if !delay.active {
-        return;
-    }
-    if let Some(id) = delay.id.as_ref() {
-        let result =
-            crate::delayed_events::update(&room.client(), id.clone(), UpdateAction::Cancel).await;
-        if result.is_err() {
-            return;
+    match &*delay {
+        super::DelayState::Left => return,
+        super::DelayState::Armed(id) => {
+            let result =
+                crate::delayed_events::update(&room.client(), id.clone(), UpdateAction::Cancel)
+                    .await;
+            if result.is_err() {
+                return;
+            }
         }
-        delay.id = None;
+        super::DelayState::Unscheduled | super::DelayState::Lost => {}
     }
-    delay.lost = true;
+    *delay = super::DelayState::Lost;
     match send_delayed_leave(&room, support, &own).await {
-        Ok(id) => {
-            delay.id = Some(id);
-            delay.lost = false;
-        }
+        Ok(id) => *delay = super::DelayState::Armed(id),
         Err(error) => tracing::warn!(?error, "could not refresh the delayed call leave"),
     }
 }
@@ -1744,7 +1666,7 @@ async fn restore_hangup(
     delay: &Mutex<super::DelayState>,
 ) {
     let mut delay = delay.lock().await;
-    if !delay.active || !delay.lost {
+    if !matches!(*delay, super::DelayState::Lost) {
         return;
     }
     let id = if own.mode == CallMode::Matrix2 {
@@ -1760,8 +1682,7 @@ async fn restore_hangup(
             .await
     };
     if let Some(id) = id {
-        delay.id = Some(id);
-        delay.lost = false;
+        *delay = super::DelayState::Armed(id);
     }
 }
 
@@ -1770,27 +1691,21 @@ async fn protect_membership_renewal(
     delay: &Mutex<super::DelayState>,
 ) -> super::Postponed {
     let mut delay = delay.lock().await;
-    if !delay.active {
-        return super::Postponed::Gone;
-    }
-    let Some(id) = delay.id.as_deref() else {
-        return if delay.lost {
-            super::Postponed::Unreachable
-        } else {
-            super::Postponed::Restarted
-        };
+    let id = match &*delay {
+        super::DelayState::Left => return super::Postponed::Gone,
+        super::DelayState::Lost => return super::Postponed::Unreachable,
+        super::DelayState::Unscheduled => return super::Postponed::Restarted,
+        super::DelayState::Armed(id) => id.clone(),
     };
-    let result = core.postpone_hangup(id).await;
+    let result = core.postpone_hangup(&id).await;
     if result == super::Postponed::Gone {
-        delay.id = None;
-        delay.lost = true;
+        *delay = super::DelayState::Lost;
     }
     result
 }
 
 struct UpdateContext {
     core: SignedIn,
-    generation: u64,
     session: CallSessionId,
     room: Room,
     state: Arc<parking_lot::Mutex<State>>,
@@ -1845,14 +1760,11 @@ impl UpdateContext {
                 }
             }
             Some(Err(_)) => {
-                self.core.core().emit_if_current(
-                    self.generation,
-                    CoreEvent::CallSignalingError {
-                        session: self.session,
-                        stage: crate::protocol::CallSignalingStage::Sync,
-                        fatal: false,
-                    },
-                );
+                self.core.emit_if_current(CoreEvent::CallSignalingError {
+                    session: self.session,
+                    stage: crate::protocol::CallSignalingStage::Sync,
+                    fatal: false,
+                });
                 matrix_sdk::sleep::sleep(UPDATE_INTERVAL).await;
             }
             None => {}
@@ -1883,7 +1795,6 @@ impl UpdateContext {
     fn terminate_membership(&self) {
         terminate(
             &self.core,
-            self.generation,
             self.session,
             crate::protocol::CallSignalingStage::Membership,
         );
@@ -1912,7 +1823,7 @@ impl UpdateContext {
             *delay_roster = roster;
             (state.own.clone(), state.intent, changed)
         };
-        if absent && self.delay.lock().await.lost {
+        if absent && matches!(*self.delay.lock().await, super::DelayState::Lost) {
             self.terminate_membership();
             return;
         }
@@ -1970,26 +1881,29 @@ impl UpdateContext {
             };
             self.wait_for_change(&mut sync, &mut watch, interval).await;
             self.apply_live_events().await;
-            if self.core.core().lifecycle.current() != self.generation {
+            if !self.core.is_current() {
                 return;
             }
             if self.encryption_changed().await {
                 self.terminate_membership();
                 return;
             }
-            let refreshed = refresh(
-                &self.core,
-                self.generation,
-                self.session,
-                &self.room,
-                &self.state,
-            )
-            .await;
+            let refreshed = refresh(&self.core, self.session, &self.room, &self.state).await;
             let absent = match refreshed {
                 Refreshed::Current => false,
                 Refreshed::Absent => true,
                 Refreshed::Ended => {
                     self.terminate_membership();
+                    return;
+                }
+                Refreshed::SlotClosed => {
+                    leave_then_emit(
+                        &self.core,
+                        self.session,
+                        CoreEvent::CallEnded {
+                            session: self.session,
+                        },
+                    );
                     return;
                 }
             };

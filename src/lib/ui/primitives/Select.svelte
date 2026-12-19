@@ -105,6 +105,7 @@
     type="button"
     {id}
     class={['form-control', 'select', className]}
+    data-sable="select"
     aria-label={ariaLabel}
     aria-haspopup="dialog"
     aria-expanded={sheetOpen}
@@ -113,9 +114,9 @@
       sheetOpen = true;
     }}
   >
-    <span class={['select-text', { 'select-placeholder': selectedLabel === undefined }]}
-      >{selectedLabel ?? placeholder ?? ''}</span
-    >
+    <span class={['select-text', { 'select-placeholder': selectedLabel === undefined }]}>
+      {selectedLabel ?? placeholder ?? ''}
+    </span>
     <CaretDownIcon class="select-caret" aria-hidden="true" />
   </button>
   {#if name}<input type="hidden" {name} {value} {required} />{/if}

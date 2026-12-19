@@ -94,9 +94,8 @@ pub(crate) fn descriptions(state: &[Raw<AnyStateEvent>]) -> Vec<BotCommand> {
 }
 
 impl SignedIn {
-    pub(crate) fn watch_bot_commands(&self, generation: u64) {
-        let client = self.client();
-        let handle = client.add_event_handler({
+    pub(crate) fn watch_bot_commands(&self) {
+        self.on_event({
             let core = self.clone();
             move |raw: Raw<AnySyncStateEvent>, room: matrix_sdk::Room| {
                 let core = core.clone();
@@ -106,17 +105,13 @@ impl SignedIn {
                         kind.as_deref(),
                         Some(COMMAND_DESCRIPTION_EVENT | MEMBER_EVENT)
                     ) {
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::BotCommandsChanged {
-                                room_id: room.room_id().to_owned(),
-                            },
-                        );
+                        core.emit_if_current(CoreEvent::BotCommandsChanged {
+                            room_id: room.room_id().to_owned(),
+                        });
                     }
                 }
             }
         });
-        self.track_session_handler(client, handle);
     }
 }
 
@@ -221,7 +216,7 @@ mod tests {
         let (core, mut events) = Core::new("bot-commands", Box::new(MemorySessionStore::default()));
         crate::test_support::sign_in(&core, &server, client.clone()).await;
         let session = core.signed_in().unwrap();
-        session.watch_bot_commands(1);
+        session.watch_bot_commands();
 
         server
             .sync_room(

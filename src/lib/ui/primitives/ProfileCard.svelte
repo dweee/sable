@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Copied } from '#lib/ui/copied.svelte.js';
+  import { redact } from '#lib/privacy/redact.js';
   import type { ClassValue } from 'svelte/elements';
   import type { Snippet } from 'svelte';
   import type { PresenceView } from '#src/generated/protocol';
@@ -122,6 +123,7 @@
 </script>
 
 <section
+  data-sable="profile-card"
   onpointerleave={(event) => {
     statusHovered = false;
     resetStatusScroll(event);
@@ -248,7 +250,7 @@
             type="button"
             onclick={() => void copied.copy(userId)}
           >
-            {userId}
+            {redact(userId)}
             {#if copied.value}
               <CheckIcon size="1em" aria-hidden="true" />
             {:else}

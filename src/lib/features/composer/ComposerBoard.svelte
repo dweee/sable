@@ -391,8 +391,12 @@
       variant="sheet"
       unicode
       {gifs}
-      onPick={pick}
-      onPickUnicode={pickUnicode}
+      onPick={(image, usage) => {
+        pick(image, usage, usage === 'emoticon' && preferences.keepEmojiSheetOpen);
+      }}
+      onPickUnicode={(emoji) => {
+        pickUnicode(emoji, preferences.keepEmojiSheetOpen);
+      }}
       onPickGif={pickGif}
     />
   </BottomSheet>

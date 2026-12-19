@@ -7,13 +7,15 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use serde_with::{DefaultOnError, serde_as};
 
-use crate::ResultExt;
 use crate::SignedIn;
+use crate::pin_marker::PIN_MARKER_EVENT;
+use crate::pin_view::PinSignal;
 use crate::protocol::{CoreEvent, RoomRulesSettingsView, RoomRulesView, RpcError};
+use crate::rules_view::RulesSignal;
 
 /// MSC4534 is unmerged, so the unstable type is the one written. Both are read.
 pub(crate) const RULES_EVENTS: [&str; 2] = ["computer.gingershaped.msc4534.rules", "m.room.rules"];
-const ACCEPTED_EVENTS: [&str; 2] = [
+pub(crate) const ACCEPTED_EVENTS: [&str; 2] = [
     "computer.gingershaped.msc4534.rules.accepted",
     "m.room.rules.accepted",
 ];
@@ -240,16 +242,21 @@ impl SignedIn {
             .await?
             .is_some_and(|accepted| accepted >= version)
         {
+            self.signal_rules(RulesSignal::Accepted { room_id, version });
             return Ok(());
         }
-        let raw = Raw::new(&json!({ "last_accepted_version": version }))
-            .or_failed(self.core(), LABEL)?
-            .cast_unchecked();
-        self.room(&room_id)?
-            .set_account_data_raw(ACCEPTED_EVENTS[0].into(), raw)
-            .await
-            .or_failed(self.core(), LABEL)?;
-        self.state().accepted_rules.lock().insert(room_id, version);
+        self.put_room_account_data(
+            &self.room(&room_id)?,
+            ACCEPTED_EVENTS[0],
+            &json!({ "last_accepted_version": version }),
+            LABEL,
+        )
+        .await?;
+        self.state()
+            .accepted_rules
+            .lock()
+            .insert(room_id.clone(), version);
+        self.signal_rules(RulesSignal::Accepted { room_id, version });
         Ok(())
     }
 
@@ -293,6 +300,9 @@ impl SignedIn {
             }
         }
         self.copy_rules_to_delegates(&room_id, &content).await;
+        self.signal_rules(RulesSignal::Changed {
+            room_id: room_id.clone(),
+        });
         self.core().emit(CoreEvent::RoomRulesChanged { room_id });
         Ok(())
     }
@@ -346,44 +356,47 @@ impl SignedIn {
         }
     }
 
-    pub(crate) fn watch_room_rules(&self, generation: u64) {
-        let client = self.client();
-        let rules = client.add_event_handler({
+    pub(crate) fn watch_room_rules(&self) {
+        self.on_event({
             let core = self.clone();
             move |raw: Raw<AnySyncStateEvent>, room: matrix_sdk::Room| {
                 let core = core.clone();
                 async move {
                     if event_type(&raw).is_some_and(|kind| RULES_EVENTS.contains(&kind.as_str())) {
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::RoomRulesChanged {
-                                room_id: room.room_id().to_owned(),
-                            },
-                        );
+                        core.signal_rules(RulesSignal::Changed {
+                            room_id: room.room_id().to_owned(),
+                        });
+                        core.emit_if_current(CoreEvent::RoomRulesChanged {
+                            room_id: room.room_id().to_owned(),
+                        });
                     }
                 }
             }
         });
-        self.track_session_handler(client, rules);
 
-        let accepted = client.add_event_handler({
+        self.on_event({
             let core = self.clone();
             move |raw: Raw<AnyRoomAccountDataEvent>, room: matrix_sdk::Room| {
                 let core = core.clone();
                 async move {
-                    if event_type(&raw).is_some_and(|kind| ACCEPTED_EVENTS.contains(&kind.as_str()))
-                    {
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::RoomRulesChanged {
-                                room_id: room.room_id().to_owned(),
-                            },
-                        );
+                    let Some(kind) = event_type(&raw) else {
+                        return;
+                    };
+                    if ACCEPTED_EVENTS.contains(&kind.as_str()) {
+                        core.signal_rules(RulesSignal::Changed {
+                            room_id: room.room_id().to_owned(),
+                        });
+                        core.emit_if_current(CoreEvent::RoomRulesChanged {
+                            room_id: room.room_id().to_owned(),
+                        });
+                    } else if kind == PIN_MARKER_EVENT {
+                        core.signal_pins(PinSignal::Marker {
+                            room_id: room.room_id().to_owned(),
+                        });
                     }
                 }
             }
         });
-        self.track_session_handler(client, accepted);
     }
 }
 
@@ -477,7 +490,7 @@ mod tests {
         server.sync_joined_room(&client, room_id).await;
         let (core, mut events) = signed_in_core(&server, client.clone()).await;
         let session = core.signed_in().unwrap();
-        session.watch_room_rules(1);
+        session.watch_room_rules();
 
         server
             .sync_room(

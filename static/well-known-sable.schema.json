@@ -128,6 +128,7 @@
             "fr",
             "hu",
             "it",
+            "ja",
             "mi",
             "nl",
             "pl",
@@ -240,6 +241,11 @@
           "title": "Show profile name colours",
           "type": "boolean",
           "default": true
+        },
+        "nameColorsEverywhere": {
+          "title": "Colour names in mentions and typing",
+          "type": "boolean",
+          "default": false
         },
         "reducedMotion": {
           "title": "Reduce motion",
@@ -891,6 +897,11 @@
           "title": "Convert emoticons to emoji",
           "type": "boolean",
           "default": false
+        },
+        "keepEmojiSheetOpen": {
+          "title": "Keep the emoji sheet open",
+          "type": "boolean",
+          "default": true
         },
         "composerGifButton": {
           "title": "GIF button",
@@ -1193,6 +1204,7 @@
             "fr",
             "hu",
             "it",
+            "ja",
             "mi",
             "nl",
             "pl",
@@ -1305,6 +1317,11 @@
           "title": "Show profile name colours",
           "type": "boolean",
           "default": true
+        },
+        "nameColorsEverywhere": {
+          "title": "Colour names in mentions and typing",
+          "type": "boolean",
+          "default": false
         },
         "reducedMotion": {
           "title": "Reduce motion",
@@ -1956,6 +1973,11 @@
           "title": "Convert emoticons to emoji",
           "type": "boolean",
           "default": false
+        },
+        "keepEmojiSheetOpen": {
+          "title": "Keep the emoji sheet open",
+          "type": "boolean",
+          "default": true
         },
         "composerGifButton": {
           "title": "GIF button",

@@ -21,17 +21,24 @@ includes = ["scripts"]
 excludes = ["scripts/ci"]
 
 [tools]
-node = "26.14.0"
+node = "26.15.0"
 "github:wasm-bindgen/wasm-bindgen" = { version = "0.2.130" }
 "github:WebAssembly/binaryen" = { version = "133", version_prefix = "version_" }
-"aqua:watchexec/watchexec" = "2.8.0"
-"aqua:evilmartians/lefthook" = "2.2.4"
+"aqua:watchexec/watchexec" = "2.9.1"
+"aqua:evilmartians/lefthook" = "2.3.3"
 "aqua:crate-ci/typos" = "1.53.0"
 
 [tasks.setup]
 description = "Install mise tools and pnpm dependencies (pnpm installs the git hooks)"
 run = ["mise install", "pnpm install"]
-sources = ['.mise/config.toml', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']
+sources = [
+  '.mise/config.toml',
+  '.lefthook.yml',
+  'scripts/dev/install-git-hooks.mjs',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+]
 outputs = ['node_modules/.pnpm/lock.yaml']
 
 [tasks.knope]
@@ -89,6 +96,11 @@ description = "Check the dependency policy with cargo-deny"
 run = "cargo-deny --config .cargo/deny.toml check"
 tools = { "aqua:EmbarkStudios/cargo-deny" = "0.22.3" }
 
+[tasks."check:advisories"]
+description = "Check the Rust lockfile against the RustSec advisory database"
+run = "cargo-deny --config .cargo/deny.toml check advisories"
+tools = { "aqua:EmbarkStudios/cargo-deny" = "0.22.3" }
+
 [tasks."check:android"]
 description = "Lint the app crate for Android, with the NDK from tauri:setup:android"
 run = """
@@ -124,13 +136,13 @@ run = [
   "cargo test --locked -p sable-wasm --target wasm32-unknown-unknown --profile wasm-test",
 ]
 raw = true
-tools = { "github:nextest-rs/nextest" = { version = "0.9.152", version_prefix = "cargo-nextest-" } }
+tools = { "github:nextest-rs/nextest" = { version = "0.9.154", version_prefix = "cargo-nextest-" } }
 
 [tasks.mutants]
 description = "Mutation-test Rust code, e.g. `mise run mutants -- --file crates/sable-core/src/messages.rs`"
 run = "cargo mutants --test-tool nextest --all-features"
 raw = true
-tools = { "cargo:cargo-mutants" = "27.1.0", "github:nextest-rs/nextest" = { version = "0.9.152", version_prefix = "cargo-nextest-" } }
+tools = { "cargo:cargo-mutants" = "27.1.0", "github:nextest-rs/nextest" = { version = "0.9.154", version_prefix = "cargo-nextest-" } }
 
 [tasks.doc]
 description = "Build Rust documentation with warnings denied"

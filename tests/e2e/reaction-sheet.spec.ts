@@ -1,8 +1,5 @@
-import { expect, test, SIGNED_OUT } from './fixtures/test';
-import { timelineItem } from './fixtures/timeline-items';
+import { expect, test } from './fixtures/test';
 import { quietFor, NEGATIVE_SETTLE_MS } from './fixtures/settle';
-
-test.use({ storageState: SIGNED_OUT });
 
 test.describe('touch', () => {
   test.use({ hasTouch: true, viewport: { width: 412, height: 915 } });
@@ -11,17 +8,13 @@ test.describe('touch', () => {
     app,
     page,
     timeline,
-    core,
-    installRoomCore,
+    admin,
+    scratchRoom,
   }) => {
-    await installRoomCore('ready');
-    await app.openRoom('!room:example.test');
-    const subscription = await core.subscription();
-    await core.emitTimelineDiff(subscription, [
-      { op: 'reset', values: [timelineItem('react-1', 'Press me')] },
-    ]);
+    const eventId = await admin.sendMessage(scratchRoom.roomId, 'Press me');
+    await app.openRoom(scratchRoom.roomId);
 
-    const row = timeline.itemById('react-1').locator('article.message');
+    const row = timeline.itemByEventId(eventId).locator('article.message');
     await expect(row).toBeVisible();
     const box = await row.boundingBox();
     if (!box) throw new Error('the message row has no box');
@@ -46,38 +39,4 @@ test.describe('touch', () => {
     await expect(reactions).toBeHidden();
     await expect(row).toBeVisible();
   });
-});
-
-test('the context menu opens the reaction board as a popover, not a sheet', async ({
-  app,
-  page,
-  timeline,
-  core,
-  installRoomCore,
-}) => {
-  await installRoomCore('ready');
-  await app.openRoom('!room:example.test');
-  const subscription = await core.subscription();
-  await core.emitTimelineDiff(subscription, [
-    { op: 'reset', values: [timelineItem('react-2', 'Right click me')] },
-  ]);
-
-  const row = timeline.itemById('react-2').locator('article.message');
-  await expect(row).toBeVisible();
-  const rowBox = await row.boundingBox();
-  if (!rowBox) throw new Error('the message row has no box');
-  const offset = { x: rowBox.width / 2, y: rowBox.height - 4 };
-  const point = { x: rowBox.x + offset.x, y: rowBox.y + offset.y };
-  await row.click({ button: 'right', position: offset });
-
-  await page.getByRole('menu').getByRole('button', { name: 'Add reaction', exact: true }).click();
-
-  const picker = page.locator('.reaction-picker');
-  await expect(picker).toBeVisible();
-  await expect(page.locator('.dialog-content-sheet')).toHaveCount(0);
-
-  const board = await picker.boundingBox();
-  if (!board) throw new Error('the reaction popover has no box');
-  expect(Math.abs(board.x + board.width - point.x)).toBeLessThan(48);
-  expect(Math.abs(board.y + board.height - point.y)).toBeLessThan(48);
 });

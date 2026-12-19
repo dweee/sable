@@ -1,5 +1,6 @@
 <script lang="ts">
   import PageTitle from '#lib/ui/primitives/PageTitle.svelte';
+  import { redact } from '#lib/privacy/redact.js';
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -53,14 +54,12 @@
     presenceChoices,
     setOwnPresence,
   } from '#lib/rooms/presence-override.svelte.js';
-  import { AccountDirectory } from './account-directory.svelte.js';
   import { scrollHint } from '#lib/ui/scroll-hint.js';
   import QrCodeIcon from 'phosphor-svelte/lib/QrCodeIcon';
   import QrLinkDialog from '../qr-login/QrLinkDialog.svelte';
 
   const core = useCoreClient();
   const presenceStore = usePresenceStore();
-  const accountProfiles = new AccountDirectory(core);
   const signOut = new SignOutGuard(core);
   let switchingAccountId = $state<string | null>(null);
   let accountSwitching = $state(true);
@@ -71,7 +70,7 @@
   let profile = $state.raw<ProfileView | null>(null);
   let activeAccountId = $derived(core.session?.account_id);
   let activeUserId = $derived(core.session?.user_id ?? '');
-  let displayName = $derived(profile?.display_name ?? activeUserId);
+  let displayName = $derived(profile?.display_name ?? redact(activeUserId));
   let userStatus = $derived(resolveUserStatus(profile, presenceStore.get(activeUserId)));
   let profileColor = $derived(profile?.hero_color ?? 'var(--primary-container)');
   let presence = $derived(ownPresence());
@@ -239,16 +238,16 @@
             class="account-edit"
             onclick={() => void goto(resolve('settings/account'))}
           >
-            <PencilSimpleIcon aria-hidden="true" />{i18n.t('nav.editProfile')}</Button
-          >
+            <PencilSimpleIcon aria-hidden="true" />{i18n.t('nav.editProfile')}
+          </Button>
           <Button
             size="small"
             variant="secondary"
             class="account-settings"
             onclick={() => void goto(resolve('settings'))}
           >
-            <GearIcon aria-hidden="true" />{i18n.t('nav.settings')}</Button
-          >
+            <GearIcon aria-hidden="true" />{i18n.t('nav.settings')}
+          </Button>
           {#if core.oauthMetadata !== null}
             <Button
               size="small"
@@ -258,8 +257,8 @@
                 linkingDevice = true;
               }}
             >
-              <QrCodeIcon aria-hidden="true" />{i18n.t('qrLogin.linkDeviceAction')}</Button
-            >
+              <QrCodeIcon aria-hidden="true" />{i18n.t('qrLogin.linkDeviceAction')}
+            </Button>
           {/if}
         </div>
       {/snippet}
@@ -274,22 +273,24 @@
           size="small"
           variant="secondary"
           onclick={() => void goto(resolve('login?addAccount=1'))}
-          ><PlusIcon aria-hidden="true" />{i18n.t('common.addAccount')}</Button
         >
+          <PlusIcon aria-hidden="true" />{i18n.t('common.addAccount')}
+        </Button>
       {/if}
     </header>
     {#if error}<Alert variant="critical" role="alert">{error}</Alert>{/if}
     <ul class="account-rows">
       {#each listedAccounts as account (account.account_id)}
         {@const active = account.account_id === activeAccountId}
-        {@const identity = accountProfiles.identity(account.user_id)}
+        {@const accountProfile = core.profile(account.user_id)}
+        {@const displayName = accountProfile?.display_name ?? redact(account.user_id)}
         <li class="account-row">
           <Button
             variant="ghost"
             class="account-select"
             aria-pressed={active}
             aria-busy={switchingAccountId === account.account_id}
-            aria-label={`${i18n.t(active ? 'nav.activeAccount' : account.needs_reauth ? 'nav.accountSignInAgain' : 'nav.switchAccount')}: ${identity.displayName}, ${account.user_id}`}
+            aria-label={`${i18n.t(active ? 'nav.activeAccount' : account.needs_reauth ? 'nav.accountSignInAgain' : 'nav.switchAccount')}: ${displayName}, ${redact(account.user_id)}`}
             disabled={active || switchingAccountId !== null}
             onclick={() =>
               void (account.needs_reauth
@@ -299,12 +300,12 @@
             <Avatar
               size="medium"
               id={account.user_id}
-              name={identity.displayName}
-              src={identity.avatarUrl}
+              name={displayName}
+              src={accountProfile?.avatar_url ?? null}
             />
             <span class="account-copy">
-              <span class="account-name">{identity.displayName}</span>
-              <span class="account-id">{account.user_id}</span>
+              <span class="account-name">{displayName}</span>
+              <span class="account-id">{redact(account.user_id)}</span>
               {#if active}
                 <StatusBadge variant="success" label={i18n.t('nav.activeAccount')} />
               {:else}
@@ -313,15 +314,15 @@
                     <StatusBadge variant="neutral" label={i18n.t('nav.accountSignedOut')} />
                   {/if}
                   {#if switchingAccountId === account.account_id}<Spinner small />{/if}
-                  <span
-                    >{i18n.t(
+                  <span>
+                    {i18n.t(
                       switchingAccountId === account.account_id
                         ? 'nav.switchingAccount'
                         : account.needs_reauth
                           ? 'nav.accountSignInAgain'
                           : 'nav.switch'
-                    )}</span
-                  >
+                    )}
+                  </span>
                 </span>
               {/if}
             </span>
@@ -362,8 +363,9 @@
     block
     loading={signOut.checking}
     onclick={() => void signOut.request(() => logoutWithPush(core, pushOverride()))}
-    ><SignOutIcon aria-hidden="true" />{i18n.t('settings.logout')}</Button
   >
+    <SignOutIcon aria-hidden="true" />{i18n.t('settings.logout')}
+  </Button>
 </main>
 
 <BottomSheet
@@ -400,16 +402,18 @@
     </FormField>
     {#if statusError}<Alert variant="critical" role="alert">{statusError}</Alert>{/if}
     <DialogActions>
-      <Button variant="ghost" disabled={statusSaving} onclick={() => (statusOpen = false)}
-        >{i18n.t('common.cancel')}</Button
-      >
+      <Button variant="ghost" disabled={statusSaving} onclick={() => (statusOpen = false)}>
+        {i18n.t('common.cancel')}
+      </Button>
       <Button
         type="submit"
         loading={statusSaving}
         disabled={statusDraft.trim() === ownStatus &&
           statusEmojiDraft === (userStatus?.emoji ?? '') &&
-          presenceDraft === presence}>{i18n.t('common.save')}</Button
+          presenceDraft === presence}
       >
+        {i18n.t('common.save')}
+      </Button>
     </DialogActions>
   </form>
 </BottomSheet>
@@ -430,18 +434,20 @@
     <h2>{i18n.t('nav.removeAccountConfirm')}</h2>
     {#if accountToRemove}
       <p class="remove-account-identity">
-        <strong>{accountProfiles.identity(accountToRemove.user_id).displayName}</strong>
-        <span>{accountToRemove.user_id}</span>
+        <strong>
+          {core.profile(accountToRemove.user_id)?.display_name ?? redact(accountToRemove.user_id)}
+        </strong>
+        <span>{redact(accountToRemove.user_id)}</span>
       </p>
     {/if}
     <p>{i18n.t('nav.removeAccountDescription')}</p>
     <DialogActions>
-      <Button variant="ghost" disabled={removing} onclick={() => (removeAccountId = null)}
-        >{i18n.t('common.cancel')}</Button
-      >
-      <Button variant="danger" loading={removing} onclick={() => void removeAccount()}
-        >{i18n.t('nav.removeAccount')}</Button
-      >
+      <Button variant="ghost" disabled={removing} onclick={() => (removeAccountId = null)}>
+        {i18n.t('common.cancel')}
+      </Button>
+      <Button variant="danger" loading={removing} onclick={() => void removeAccount()}>
+        {i18n.t('nav.removeAccount')}
+      </Button>
     </DialogActions>
   </div>
 </DialogFrame>

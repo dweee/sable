@@ -377,6 +377,49 @@ async fn a_direct_room_records_messages_the_push_rules_did_not_notify() {
 }
 
 #[tokio::test]
+async fn a_room_rule_that_notifies_every_event_records_messages_and_upgrades_but_not_state_changes()
+{
+    let server = MatrixMockServer::new().await;
+    let (core, _client, room) = setup(&server, 1).await;
+    room.request_encryption_state().await.unwrap();
+    core.settings
+        .notification_content
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let state = |event_id: &str, kind: &str, content: serde_json::Value| {
+        json!({"type": kind, "state_key": "", "event_id": event_id,
+            "sender": User::Alice, "origin_server_ts": 1, "content": content})
+    };
+    let record = async |event: serde_json::Value| {
+        let raw = serde_json::from_value(event).unwrap();
+        core.inbox_entry(&room, &raw, &[Action::Notify]).await
+    };
+
+    assert!(
+        record(state("$topic", "m.room.topic", json!({"topic": "new"})))
+            .await
+            .is_none()
+    );
+    assert!(
+        record(state(
+            "$create",
+            "m.room.create",
+            json!({"room_version": "11"})
+        ))
+        .await
+        .is_none()
+    );
+    assert!(record(message("$message", 1, None)).await.is_some());
+    let upgrade = record(state(
+        "$upgrade",
+        "m.room.tombstone",
+        json!({"body": "moved", "replacement_room": "!new:example.org"}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(upgrade.body.as_deref(), Some("upgraded this room"));
+}
+
+#[tokio::test]
 async fn a_thread_receipt_marks_its_replies_read_and_threads_filter_them() {
     let server = MatrixMockServer::new().await;
     let (core, client, room) = setup(&server, 0).await;
@@ -1108,7 +1151,7 @@ async fn a_decrypted_event_that_no_longer_notifies_leaves_the_inbox() {
         TimelineEvent::from_plaintext(Raw::from_json_string(redaction().to_string()).unwrap());
 
     session
-        .refresh_undecryptable_inbox_entry(&room, &redaction, &[], core.lifecycle.current())
+        .refresh_undecryptable_inbox_entry(&room, &redaction, &[])
         .await;
 
     assert_eq!(session.stored_inbox().await.unwrap().entries, []);
@@ -1134,12 +1177,7 @@ async fn a_decrypted_event_that_still_notifies_replaces_its_placeholder() {
     );
 
     session
-        .refresh_undecryptable_inbox_entry(
-            &room,
-            &decrypted,
-            &[Action::Notify],
-            core.lifecycle.current(),
-        )
+        .refresh_undecryptable_inbox_entry(&room, &decrypted, &[Action::Notify])
         .await;
 
     let entries = session.stored_inbox().await.unwrap().entries;
@@ -1276,7 +1314,7 @@ async fn a_decrypted_event_that_does_not_parse_keeps_its_placeholder() {
         TimelineEvent::from_plaintext(Raw::from_json_string(malformed.to_string()).unwrap());
 
     session
-        .refresh_undecryptable_inbox_entry(&room, &malformed, &[], core.lifecycle.current())
+        .refresh_undecryptable_inbox_entry(&room, &malformed, &[])
         .await;
 
     assert_eq!(
@@ -1366,7 +1404,7 @@ async fn a_live_redaction_removes_the_entry_it_deletes() {
         )
         .await
         .unwrap();
-    session.watch_inbox_redactions(core.lifecycle.current());
+    session.watch_inbox_redactions();
 
     server
         .sync_room(

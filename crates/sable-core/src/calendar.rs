@@ -173,9 +173,8 @@ impl SignedIn {
         Ok(view)
     }
 
-    pub(crate) fn watch_calendars(&self, generation: u64) {
-        let client = self.client();
-        let handle = client.add_event_handler({
+    pub(crate) fn watch_calendars(&self) {
+        self.on_event({
             let core = self.clone();
             move |event: Raw<AnySyncTimelineEvent>, room: matrix_sdk::Room| {
                 let core = core.clone();
@@ -188,17 +187,13 @@ impl SignedIn {
                         kind.as_deref(),
                         Some(CALENDAR_EVENTS | RSVP_EVENT | REDACTION | ENCRYPTED)
                     ) {
-                        core.core().emit_if_current(
-                            generation,
-                            CoreEvent::CalendarChanged {
-                                room_id: room.room_id().to_owned(),
-                            },
-                        );
+                        core.emit_if_current(CoreEvent::CalendarChanged {
+                            room_id: room.room_id().to_owned(),
+                        });
                     }
                 }
             }
         });
-        self.track_session_handler(client, handle);
     }
 
     pub(crate) async fn save_calendar_event(
