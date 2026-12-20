@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { BookmarkView } from '#src/generated/protocol';
   import { tick } from 'svelte';
+  import BookmarkSimpleIcon from 'phosphor-svelte/lib/BookmarkSimpleIcon';
+  import MagnifyingGlassIcon from 'phosphor-svelte/lib/MagnifyingGlassIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
 
   import { i18n } from '#lib/i18n.js';
@@ -11,20 +13,18 @@
   import SearchField from '#lib/ui/primitives/SearchField.svelte';
   import { toasts } from '#lib/ui/toasts.svelte.js';
   import { useCoreClient } from '#lib/core/context.js';
-  import { DisplayNames } from './display-names.svelte';
-  import { filteredBookmarks, focusRowAt, formatCompactTimestamp } from './inbox';
+  import { filteredBookmarks, focusRowAt, formatCompactTimestamp, profileName } from './inbox';
   import InboxFeedRow from './InboxFeedRow.svelte';
   import MessagePreview from '#lib/features/room/messages/MessagePreview.svelte';
   import InboxSectionHeader from './InboxSectionHeader.svelte';
   import Skeleton from '#lib/ui/primitives/Skeleton.svelte';
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
+  import EmptyState from '#lib/ui/primitives/EmptyState.svelte';
 
   let { standalone = false }: { standalone?: boolean } = $props();
   const bookmarks = useBookmarks();
   const roomList = useRoomList();
   const core = useCoreClient();
-  const names = new DisplayNames(core);
-  $effect(() => core.onProfileChanged(names.forget));
   const headingId = $props.id();
 
   let query = $state('');
@@ -90,14 +90,18 @@
   {/if}
 
   {#if bookmarks.entries.length === 0}
-    <p class="empty">{i18n.t('inbox.bookmarksEmpty')}</p>
+    <EmptyState icon={BookmarkSimpleIcon} title={i18n.t('inbox.bookmarksEmpty')} compact />
   {:else if visible.length === 0}
-    <p class="empty">{i18n.t('inbox.bookmarksNoResults', { query })}</p>
+    <EmptyState
+      icon={MagnifyingGlassIcon}
+      title={i18n.t('inbox.bookmarksNoResults', { query })}
+      compact
+    />
   {:else}
     <ul class="feed">
       {#each visible as bookmark (bookmark.bookmark_id)}
         {@const name = roomName(bookmark.room_id, bookmark.room_name)}
-        {@const from = bookmark.sender ? names.name(bookmark.sender) : null}
+        {@const from = bookmark.sender ? profileName(core, bookmark.sender) : null}
         {@const timestampLabel = formatMessageTimestamp(bookmark.bookmarked_ts)}
         <InboxFeedRow roomId={bookmark.room_id} eventId={bookmark.event_id} {name}>
           <span class="head">
@@ -108,8 +112,9 @@
                   {...props}
                   class="when"
                   datetime={new Date(bookmark.bookmarked_ts).toISOString()}
-                  >{formatCompactTimestamp(bookmark.bookmarked_ts)}</time
                 >
+                  {formatCompactTimestamp(bookmark.bookmarked_ts)}
+                </time>
               {/snippet}
             </Tooltip>
           </span>
@@ -204,11 +209,5 @@
 
   .sender {
     font-weight: var(--font-weight-medium);
-  }
-
-  .empty {
-    color: var(--surface-var-on-container);
-    margin: 0;
-    text-align: center;
   }
 </style>

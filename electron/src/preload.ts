@@ -51,8 +51,28 @@ contextBridge.exposeInMainWorld('sableElectron', {
   systemVersion: process.getSystemVersion(),
   screenAudioAvailable: process.argv.includes('--sable-screen-audio'),
   autostartAvailable: process.argv.includes('--sable-autostart'),
+  wayland: process.argv.includes('--sable-wayland'),
   setBadge: (count: number, overlay: string | null) =>
     ipcRenderer.invoke('sable-badge', count, overlay) as Promise<void>,
+  setTaskbarProgress: (progress: number, mode: 'normal' | 'error') => {
+    ipcRenderer.send('sable-taskbar-progress', progress, mode);
+  },
+  keepDisplayAwake: (on: boolean) => {
+    ipcRenderer.send('sable-keep-display-awake', on);
+  },
+  onCaptureApps: (callback: (running: boolean) => void) => {
+    const listener = (_event: IpcRendererEvent, running: boolean) => {
+      callback(running);
+    };
+    ipcRenderer.on('sable-capture-apps', listener);
+    ipcRenderer.send('sable-capture-apps-watch', true);
+    return () => {
+      ipcRenderer.removeListener('sable-capture-apps', listener);
+      ipcRenderer.send('sable-capture-apps-watch', false);
+    };
+  },
+  setShellMenu: (entries: unknown) =>
+    ipcRenderer.invoke('sable-shell-menu', entries) as Promise<void>,
   requestAttention: () => {
     ipcRenderer.send('sable-request-attention');
   },
@@ -68,11 +88,6 @@ contextBridge.exposeInMainWorld('sableElectron', {
       ipcRenderer.removeListener('sable-system-time-format-changed', listener);
     };
   },
-  gpuVideoStatus: () =>
-    ipcRenderer.invoke('sable-gpu-video-status') as Promise<{
-      encode: string;
-      decode: string;
-    } | null>,
   applyWindowSettings: (settings: unknown) =>
     ipcRenderer.invoke('sable-apply-window-settings', settings) as Promise<{
       trayAvailable: boolean;

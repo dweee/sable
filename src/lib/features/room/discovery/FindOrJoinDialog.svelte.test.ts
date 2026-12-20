@@ -37,12 +37,15 @@ function preview(overrides: Partial<RoomPreviewView> = {}): RoomPreviewView {
     name: 'Lounge',
     topic: null,
     topic_html: null,
+    topic_preview: null,
     avatar_url: null,
     room_kind: 'text',
     num_joined_members: 3,
     join_rule: 'public',
     state: null,
     via: { type: 'unknown' },
+    encrypted: null,
+    room_version: null,
     ...overrides,
   };
 }
@@ -100,6 +103,18 @@ test('sends a knock room to its ask to join page', async () => {
 
   const user = await openWith('#lounge:example.org');
   await user.click(await screen.findByRole('button', { name: 'common.askToJoin' }));
+
+  await vi.waitFor(() => {
+    expect(goto).toHaveBeenCalledWith('/rooms/%23lounge%3Aexample.org');
+  });
+  expect(core.rpc.rooms.join).not.toHaveBeenCalled();
+});
+
+test('opens the room details page without joining', async () => {
+  core.rpc.rooms.preview.mockResolvedValue(preview());
+
+  const user = await openWith('#lounge:example.org');
+  await user.click(await screen.findByRole('button', { name: 'findOrJoin.viewDetails' }));
 
   await vi.waitFor(() => {
     expect(goto).toHaveBeenCalledWith('/rooms/%23lounge%3Aexample.org');

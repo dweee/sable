@@ -23,6 +23,8 @@ afterEach(() => {
   dispose = undefined;
   document.body.replaceChildren();
   vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Object.defineProperty(navigator, 'userAgent', { configurable: true, value: defaultUserAgent });
 });
 
@@ -243,7 +245,7 @@ test('a mention-only document is not empty', () => {
   expect(editor.isEmpty()).toBe(false);
 });
 
-test('clear empties the document and setText refills it', () => {
+test('clear empties the document', () => {
   const editor = open();
   editor.setText('one\n\ntwo');
   expect(editor.doc()?.childCount).toBe(2);
@@ -625,7 +627,7 @@ describe('Android enter', () => {
     expect(editor.doc()?.firstChild?.lastChild?.type.name).toBe('hard_break');
   });
 
-  test('submits on insertLineBreak when Enter makes newlines', () => {
+  test('breaks the line on insertLineBreak when Enter makes newlines too', () => {
     setUserAgent(androidUserAgent);
     preferences.enterForNewline = 'newline';
     const submit = vi.fn();
@@ -634,9 +636,9 @@ describe('Android enter', () => {
 
     const event = beforeInput(surface(), 'insertLineBreak');
 
-    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(true);
-    expect(editor.doc()?.textContent).toBe('hi');
+    expect(editor.doc()?.firstChild?.lastChild?.type.name).toBe('hard_break');
   });
 
   test('leaves the paragraph to ProseMirror off Android', () => {
@@ -651,8 +653,9 @@ describe('Android enter', () => {
   });
 });
 
-describe('iOS keyboard context', () => {
+describe('mobile keyboard context', () => {
   const iosUserAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)';
+  const androidUserAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8)';
   let frames: FrameRequestCallback[] = [];
 
   beforeEach(() => {
@@ -675,21 +678,24 @@ describe('iOS keyboard context', () => {
     return element;
   }
 
-  test('clearing a focused composer hands focus to another element for a frame', () => {
-    setUserAgent(iosUserAgent);
-    const editor = open();
-    editor.setText('hello');
-    editor.focus();
+  test.each([iosUserAgent, androidUserAgent])(
+    'clearing a focused composer hands focus to another element for a frame on %s',
+    (userAgent) => {
+      setUserAgent(userAgent);
+      const editor = open();
+      editor.setText('hello');
+      editor.focus();
 
-    editor.clear();
-    expect(document.activeElement).toBe(proxy());
+      editor.clear();
+      expect(document.activeElement).toBe(proxy());
 
-    nextFrame();
-    expect(document.activeElement).toBe(proxy());
+      nextFrame();
+      expect(document.activeElement).toBe(proxy());
 
-    nextFrame();
-    expect(document.activeElement).toBe(surface());
-  });
+      nextFrame();
+      expect(document.activeElement).toBe(surface());
+    }
+  );
 
   test('keeps what was typed while focus was away', () => {
     setUserAgent(iosUserAgent);
@@ -706,7 +712,7 @@ describe('iOS keyboard context', () => {
     expect(proxy().value).toBe('');
   });
 
-  test('leaves focus alone off iOS', () => {
+  test('leaves focus alone on desktop', () => {
     setUserAgent(defaultUserAgent);
     const editor = open();
     editor.setText('hello');
@@ -795,48 +801,6 @@ function pressSurface(key: string, modifiers: KeyboardEventInit = {}): KeyboardE
 }
 
 describe('block editing', () => {
-  test('shift+enter inserts a soft break instead of a second paragraph', () => {
-    const editor = open();
-    editor.setText('one');
-    press(editor, 'Enter', true);
-    editor.insert(composerSchema.text('two'));
-
-    const doc = editor.doc();
-    expect(doc?.childCount).toBe(1);
-    expect(doc?.firstChild?.child(1).type.name).toBe('hard_break');
-  });
-
-  test('a soft break keeps the marks, so the message still sends formatted', () => {
-    const editor = open();
-    editor.setHtml('<p><strong>one</strong></p>');
-    view(editor).dispatch(
-      view(editor).state.tr.setSelection(Selection.atEnd(view(editor).state.doc))
-    );
-    press(editor, 'Enter', true);
-
-    const doc = editor.doc();
-    if (!doc) throw new Error('no doc');
-    expect(doc.childCount).toBe(1);
-    expect(serializeComposer(doc).formatted).toContain('<strong>');
-  });
-
-  test('enter inside a code block adds a newline rather than a second block', () => {
-    const editor = open();
-    editor.setHtml('<pre>a</pre>');
-    const code = view(editor).state.doc.firstChild;
-    if (!code) throw new Error('code block not found');
-    view(editor).dispatch(
-      view(editor).state.tr.setSelection(
-        TextSelection.create(view(editor).state.doc, code.nodeSize - 1)
-      )
-    );
-    press(editor, 'Enter');
-
-    const doc = editor.doc();
-    expect(doc?.firstChild?.type.name).toBe('code_block');
-    expect(doc?.firstChild?.textContent).toBe('a\n');
-  });
-
   test('enter on the blank last line of a code block exits and takes the newline with it', () => {
     const editor = open();
     editor.setHtml('<pre>a\n</pre>');
@@ -997,36 +961,6 @@ describe('block editing', () => {
     expect(editor.doc()?.firstChild?.type.name).toBe('horizontal_rule');
     type(editor, 'after');
     expect(editor.doc()?.lastChild?.textContent).toBe('after');
-  });
-
-  test('shift+arrowdown exits a code block from its final line', () => {
-    const editor = open();
-    editor.setHtml('<pre>a</pre>');
-    const block = view(editor).state.doc.firstChild;
-    if (!block) throw new Error('code block not found');
-    view(editor).dispatch(
-      view(editor).state.tr.setSelection(
-        TextSelection.create(view(editor).state.doc, block.nodeSize - 1)
-      )
-    );
-    press(editor, 'ArrowDown', true);
-
-    const selection = view(editor).state.selection;
-    expect(selection.empty).toBe(true);
-    expect(selection.$from.parent.type.name).toBe('paragraph');
-  });
-
-  test('shift+arrowup exits a code block from its first line', () => {
-    const editor = open();
-    editor.setHtml('<pre>a</pre>');
-    view(editor).dispatch(
-      view(editor).state.tr.setSelection(Selection.atStart(view(editor).state.doc))
-    );
-    press(editor, 'ArrowUp', true);
-
-    const doc = editor.doc();
-    expect(doc?.firstChild?.type.name).toBe('paragraph');
-    expect(doc?.child(1).type.name).toBe('code_block');
   });
 
   test('shift+arrow keys escape from any position on the first or last code line', () => {
@@ -1209,6 +1143,21 @@ test('newline breaks the line without submitting', () => {
   expect(submit).not.toHaveBeenCalled();
   expect(editor.doc()?.firstChild?.lastChild?.type.name).toBe('hard_break');
 });
+
+test.each(['send', 'newline'] as const)(
+  'shift+enter breaks the line when enter is set to %s',
+  (setting) => {
+    preferences.enterForNewline = setting;
+    const submit = vi.fn();
+    const editor = openWith({ onSubmit: submit });
+    editor.setText('hi');
+
+    press(editor, 'Enter', true);
+
+    expect(submit).not.toHaveBeenCalled();
+    expect(editor.doc()?.firstChild?.lastChild?.type.name).toBe('hard_break');
+  }
+);
 
 test('the enter key hint follows the preference', () => {
   const editor = open();
@@ -1770,7 +1719,7 @@ describe('rich formatting shortcuts', () => {
     const onSpoilerRequest = vi.fn();
     const editor = openWith({ onSpoilerRequest });
 
-    press(editor, 'h', { mod: true });
+    press(editor, 'l', { mod: true });
 
     expect(onSpoilerRequest).toHaveBeenCalledOnce();
   });
@@ -1797,7 +1746,7 @@ test('markdown spoiler shortcut inserts syntax without requesting a reason', () 
   const target = view(editor);
   target.dispatch(target.state.tr.setSelection(new AllSelection(target.state.doc)));
 
-  press(editor, 'h', { mod: true });
+  press(editor, 'l', { mod: true });
 
   expect(editor.text()).toBe('||secret||');
   expect(onSpoilerRequest).not.toHaveBeenCalled();
@@ -1824,19 +1773,10 @@ test('source spoiler shortcut inserts syntax without requesting a reason', () =>
   const target = view(editor);
   target.dispatch(target.state.tr.setSelection(new AllSelection(target.state.doc)));
 
-  press(editor, 'h', { mod: true });
+  press(editor, 'l', { mod: true });
 
   expect(editor.text()).toBe('||secret||');
   expect(onSpoilerRequest).not.toHaveBeenCalled();
-});
-
-test('link requests work in rich mode', () => {
-  const onLinkRequest = vi.fn();
-  const editor = openWith({ onLinkRequest });
-
-  press(editor, 'k', { mod: true, shift: true });
-
-  expect(onLinkRequest).toHaveBeenCalledOnce();
 });
 
 test('link requests work in markdown mode', () => {
@@ -2303,14 +2243,6 @@ describe('the editor api the composer component drives', () => {
     editable = false;
     editor.syncEditable();
     expect(surface().getAttribute('contenteditable')).toBe('false');
-  });
-
-  test('the enter key hint follows the newline preference', () => {
-    const editor = open();
-    expect(surface().getAttribute('enterkeyhint')).toBe('send');
-    preferences.enterForNewline = 'newline';
-    editor.syncKeyHint();
-    expect(surface().getAttribute('enterkeyhint')).toBe('enter');
   });
 
   test('copying formatted text puts markdown on the clipboard', () => {

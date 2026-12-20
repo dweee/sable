@@ -1841,10 +1841,25 @@ async fn concurrent_first_access_returns_one_live_timeline() {
 
     let owned_room_id = room_id.to_owned();
     let (first, second) = tokio::join!(
-        session.timeline(&owned_room_id),
-        session.timeline(&owned_room_id)
+        session.live_timeline(&owned_room_id, false),
+        session.live_timeline(&owned_room_id, false)
     );
     assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+}
+
+#[tokio::test]
+async fn one_off_timeline_reads_leave_the_cache_alone() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!once:example.org");
+    server.sync_joined_room(&client, room_id).await;
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let (core, _events) = crate::test_support::signed_in_core(&server, client).await;
+    let session = core.signed_in().unwrap();
+
+    session.timeline(&room_id.to_owned()).await.unwrap();
+    assert!(session.state().timelines.lock().get(room_id).is_none());
 }
 
 #[tokio::test]
@@ -2264,7 +2279,7 @@ async fn media_config_is_cached_per_account_and_supports_legacy_servers() {
                 .run(crate::api::messages::MediaConfigParams {})
                 .await
                 .unwrap();
-            assert_eq!(response.upload_size, upload_size);
+            assert_eq!(response.upload_size, Some(upload_size));
         }
     }
 }
@@ -3700,6 +3715,77 @@ async fn a_renamed_room_carries_both_names_and_a_new_topic_carries_its_text() {
             Some(crate::protocol::StateChangeView::RoomName { name, previous: None }),
             Some(crate::protocol::StateChangeView::RoomTopic { topic }),
         ] if name.as_deref() == Some("second") && topic.as_deref() == Some("what we do")
+    ));
+}
+
+#[tokio::test]
+async fn access_changes_show_only_when_the_value_changes() {
+    use matrix_sdk::ruma::events::room::guest_access::{GuestAccess, RoomGuestAccessEventContent};
+    use matrix_sdk::ruma::events::room::history_visibility::{
+        HistoryVisibility, RoomHistoryVisibilityEventContent,
+    };
+    use matrix_sdk::ruma::events::room::join_rules::{JoinRule, RoomJoinRulesEventContent};
+
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!access:example.org");
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+
+    server.mock_room_state_encryption().plain().mount().await;
+    let room = server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(
+                    factory
+                        .event(RoomGuestAccessEventContent::new(GuestAccess::CanJoin))
+                        .state_key("")
+                        .event_id(event_id!("$initial")),
+                )
+                .add_timeline_event(
+                    factory
+                        .event(RoomGuestAccessEventContent::new(GuestAccess::Forbidden))
+                        .prev_content(RoomGuestAccessEventContent::new(GuestAccess::CanJoin))
+                        .state_key("")
+                        .event_id(event_id!("$guests")),
+                )
+                .add_timeline_event(
+                    factory
+                        .event(RoomJoinRulesEventContent::new(JoinRule::Knock))
+                        .prev_content(RoomJoinRulesEventContent::new(JoinRule::Invite))
+                        .state_key("")
+                        .event_id(event_id!("$join")),
+                )
+                .add_timeline_event(
+                    factory
+                        .event(RoomHistoryVisibilityEventContent::new(
+                            HistoryVisibility::Joined,
+                        ))
+                        .prev_content(RoomHistoryVisibilityEventContent::new(
+                            HistoryVisibility::Joined,
+                        ))
+                        .state_key("")
+                        .event_id(event_id!("$history")),
+                ),
+        )
+        .await;
+
+    let changes = state_changes(
+        &timeline_views(&client, &room, false)
+            .await
+            .expect("a timeline for a joined room"),
+    );
+
+    assert!(matches!(
+        changes.as_slice(),
+        [
+            None,
+            Some(crate::protocol::StateChangeView::GuestAccess { allowed: false }),
+            Some(crate::protocol::StateChangeView::JoinRule {
+                rule: crate::protocol::RoomJoinRuleView::Knock
+            }),
+            None,
+        ]
     ));
 }
 
@@ -5448,6 +5534,7 @@ async fn a_new_calendar_room_is_set_up_by_its_creator() {
         room_version: None,
         join_rule: None,
         federate: true,
+        is_direct: false,
         predecessor: None,
     })
     .await
@@ -5490,6 +5577,7 @@ async fn an_encrypted_private_space_includes_encryption_in_its_creation_request(
         room_version: None,
         join_rule: None,
         federate: true,
+        is_direct: false,
         predecessor: None,
     })
     .await
@@ -5567,7 +5655,7 @@ async fn a_synced_calendar_entry_tells_the_page_to_reload() {
     let (core, mut events) = Core::new("test", Box::new(MemorySessionStore::default()));
     crate::test_support::sign_in(&core, &server, client.clone()).await;
     let session = core.signed_in().unwrap();
-    session.watch_calendars(1);
+    session.watch_calendars();
 
     let room_id = room_id!("!calendar:example.org");
     let state = |event: serde_json::Value| ruma::serde::Raw::new(&event).unwrap().cast_unchecked();
@@ -6394,4 +6482,78 @@ async fn a_reply_to_a_missing_event_is_fetched_once() {
         .filter(|request| request.url.path().ends_with("gone"))
         .count();
     assert_eq!(fetches, 1);
+}
+
+#[tokio::test]
+async fn forwarded_pagination_changes_replace_the_status_snapshot() {
+    let latest = Arc::new(parking_lot::Mutex::new(
+        matrix_sdk::event_cache::PaginationStatus::Paginating,
+    ));
+    let emitted = parking_lot::Mutex::new(Vec::new());
+    crate::subscriptions::forward_pagination(
+        crate::protocol::SubscriptionId(1),
+        futures_util::stream::iter([matrix_sdk::event_cache::PaginationStatus::Idle {
+            hit_timeline_start: false,
+        }]),
+        Arc::clone(&latest),
+        |event| emitted.lock().push(event),
+    )
+    .await;
+    assert_eq!(
+        *latest.lock(),
+        matrix_sdk::event_cache::PaginationStatus::Idle {
+            hit_timeline_start: false
+        }
+    );
+    assert_eq!(emitted.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn a_gap_after_the_receipt_marks_the_local_count_partial() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    let room_id = room_id!("!gap-after-receipt:example.org");
+    let me = client
+        .user_id()
+        .expect("the mock client is logged in")
+        .to_owned();
+    let factory = EventFactory::new().room(room_id).sender(User::Alice);
+    let receipt = factory
+        .read_receipts()
+        .add(
+            event_id!("$one"),
+            &me,
+            ReceiptType::Read,
+            ReceiptThread::Unthreaded,
+        )
+        .into_event();
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .add_timeline_event(factory.text_msg("one").event_id(event_id!("$one")))
+                .add_receipt(receipt),
+        )
+        .await;
+    server
+        .sync_room(
+            &client,
+            JoinedRoomBuilder::new(room_id)
+                .set_timeline_limited()
+                .set_timeline_prev_batch("gap")
+                .add_timeline_event(factory.text_msg("two").event_id(event_id!("$two")))
+                .add_timeline_event(factory.text_msg("three").event_id(event_id!("$three")))
+                .set_unread_notifications_count(json!({
+                    "notification_count": 0,
+                    "highlight_count": 0,
+                })),
+        )
+        .await;
+    let item =
+        matrix_sdk_ui::room_list_service::RoomListItem::from(client.get_room(room_id).unwrap());
+
+    let (unread, _) = super::view::unread_counts(&item, Some(event_id!("$three")), false);
+    assert!(unread > 0);
+    assert!(super::view::unread_count_is_partial(&item, unread));
+    assert!(!super::view::unread_count_is_partial(&item, 0));
 }

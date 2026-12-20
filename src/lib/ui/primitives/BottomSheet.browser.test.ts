@@ -129,3 +129,105 @@ test('an upward swipe grows an expandable sheet without lifting it off the botto
   expect(dialog.element().getBoundingClientRect().bottom).toBeCloseTo(bottom, 0);
   option.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
 });
+
+test('an upward swipe follows the finger without resizing the sheet on every move', async () => {
+  await page.viewport(414, 800);
+  const screen = await render(Harness, { expandable: true });
+  const dialog = screen.getByRole('dialog', { name: 'Options' });
+  await expect.element(dialog).toBeVisible();
+  const option = screen.getByRole('button', { name: 'Option 1', exact: true }).element();
+  const at = (clientY: number) => [
+    new Touch({ identifier: 1, target: option, clientX: 100, clientY }),
+  ];
+  const sheet = dialog.element() as HTMLElement;
+  const startTop = sheet.getBoundingClientRect().top;
+
+  option.dispatchEvent(new TouchEvent('touchstart', { touches: at(300), bubbles: true }));
+  option.dispatchEvent(
+    new TouchEvent('touchmove', { touches: at(290), bubbles: true, cancelable: true })
+  );
+  await expect.poll(() => sheet.getBoundingClientRect().top).toBeCloseTo(startTop - 10, 0);
+  const height = sheet.offsetHeight;
+  option.dispatchEvent(
+    new TouchEvent('touchmove', { touches: at(270), bubbles: true, cancelable: true })
+  );
+
+  await expect.poll(() => sheet.getBoundingClientRect().top).toBeCloseTo(startTop - 30, 0);
+  expect(sheet.offsetHeight).toBe(height);
+  option.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+});
+
+function touchSwipe(target: Element, x: number, fromY: number, toY: number): void {
+  const at = (clientY: number) => [new Touch({ identifier: 1, target, clientX: x, clientY })];
+  target.dispatchEvent(new TouchEvent('touchstart', { touches: at(fromY), bubbles: true }));
+  for (let y = fromY + 20; y <= toY; y += 20) {
+    target.dispatchEvent(
+      new TouchEvent('touchmove', { touches: at(y), bubbles: true, cancelable: true })
+    );
+  }
+  target.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+}
+
+test('swiping down far enough on the sheet content closes it', async () => {
+  await page.viewport(412, 915);
+  const onOpenChange = vi.fn();
+  const screen = await render(Harness, { onOpenChange });
+  await expect.element(screen.getByRole('dialog', { name: 'Options' })).toBeVisible();
+  const option = screen.getByRole('button', { name: 'Option 1', exact: true }).element();
+
+  touchSwipe(option, 100, 400, 800);
+
+  await vi.waitFor(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});
+
+test('a short swipe down springs the sheet back instead of closing it', async () => {
+  await page.viewport(412, 915);
+  const onOpenChange = vi.fn();
+  const screen = await render(Harness, { onOpenChange });
+  const dialog = screen.getByRole('dialog', { name: 'Options' });
+  await expect.element(dialog).toBeVisible();
+  const option = screen.getByRole('button', { name: 'Option 1', exact: true }).element();
+  const top = dialog.element().getBoundingClientRect().top;
+  const at = (clientY: number) => [
+    new Touch({ identifier: 1, target: option, clientX: 100, clientY }),
+  ];
+
+  option.dispatchEvent(new TouchEvent('touchstart', { touches: at(400), bubbles: true }));
+  // Velocity comes from event timestamps, so the finger must really move slowly to stay below the flick speed.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  option.dispatchEvent(
+    new TouchEvent('touchmove', { touches: at(420), bubbles: true, cancelable: true })
+  );
+  option.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+
+  await expect.poll(() => dialog.element().getBoundingClientRect().top).toBeCloseTo(top, 0);
+  expect(onOpenChange).not.toHaveBeenCalled();
+});
+
+test('the sheet follows the finger down and slides out once let go', async () => {
+  await page.viewport(412, 915);
+  const onOpenChange = vi.fn();
+  const screen = await render(Harness, { onOpenChange });
+  const dialog = screen.getByRole('dialog', { name: 'Options' });
+  await expect.element(dialog).toBeVisible();
+  const option = screen.getByRole('button', { name: 'Option 1', exact: true }).element();
+  const at = (clientY: number) => [
+    new Touch({ identifier: 1, target: option, clientX: 100, clientY }),
+  ];
+  const top = dialog.element().getBoundingClientRect().top;
+
+  option.dispatchEvent(new TouchEvent('touchstart', { touches: at(400), bubbles: true }));
+  for (let y = 420; y <= 600; y += 20) {
+    option.dispatchEvent(
+      new TouchEvent('touchmove', { touches: at(y), bubbles: true, cancelable: true })
+    );
+  }
+  await expect.poll(() => dialog.element().getBoundingClientRect().top).toBeCloseTo(top + 200, 0);
+
+  option.dispatchEvent(new TouchEvent('touchend', { bubbles: true }));
+  await vi.waitFor(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+});

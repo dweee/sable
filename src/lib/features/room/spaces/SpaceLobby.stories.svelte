@@ -2,6 +2,7 @@
   import { defineMeta } from '@storybook/sveltekit';
   import SpaceLobby from './SpaceLobby.svelte';
   import type { RoomListItemView } from '#src/generated/protocol';
+  import { mockImage } from '../../../../../.storybook/mock-media';
 
   const { Story } = defineMeta({
     title: 'Space/Lobby',
@@ -12,6 +13,7 @@
     name: 'Sable Space',
     topic: 'Example Topic',
     topic_html: null,
+    topic_preview: 'Example Topic',
     avatar_url: null,
     display_name: 'Sable Space',
     is_direct: false,
@@ -46,7 +48,7 @@
     highlight: 0,
     marked_unread: false,
     notification: { room: null, default: 'mentions' },
-    counts: { unread: 0, notifying: 0, highlight: 0, marked: false },
+    counts: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
     latest_event: null,
     canonical_alias: null,
     display_avatar_url: null,
@@ -54,5 +56,12 @@
 </script>
 
 <Story name="Default">
+  <SpaceLobby {space} />
+</Story>
+
+<Story
+  name="With banner"
+  parameters={{ rpc: { 'room_state.banner': mockImage(1600, 900, 'space-banner') } }}
+>
   <SpaceLobby {space} />
 </Story>

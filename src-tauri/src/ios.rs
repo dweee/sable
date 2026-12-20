@@ -6,11 +6,12 @@ use std::{
     },
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use block2::RcBlock;
 use objc2::{
     msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
+    runtime::{AnyClass, AnyObject, ClassBuilder, MessageReceiver, Sel},
     sel,
 };
 use objc2_av_foundation::{
@@ -205,6 +206,18 @@ pub(crate) fn set_sentry_enabled(enabled: bool) -> Result<(), String> {
         ];
     }
     Ok(())
+}
+
+/// Adds a breadcrumb with the current memory footprint to the native Sentry SDK.
+pub(crate) fn sentry_note(message: &str) {
+    let Some(class) = AnyClass::get(c"SableSentry") else {
+        return;
+    };
+    let message = NSString::from_str(message);
+    // SAFETY: SableSentry declares note: taking an NSString and returning void, the string is live
+    unsafe {
+        let _: () = msg_send![class, note: &*message];
+    }
 }
 
 /// The notification extension reports failures only while this file exists.
@@ -752,6 +765,42 @@ pub(crate) fn donate_sent_message(
     .map_err(|error| error.to_string())
 }
 
+pub(crate) fn set_handoff_room(app: &tauri::AppHandle, room_id: Option<String>) {
+    let published = app.run_on_main_thread(move || {
+        let Some(class) = AnyClass::get(c"SableHandoff") else {
+            log::warn!("handoff bridge is unavailable");
+            return;
+        };
+        let room = room_id.as_deref().map(NSString::from_str);
+        // SAFETY: SableHandoff declares setRoom: taking a nullable NSString and returning void
+        unsafe {
+            let _: () = msg_send![class, setRoom: room.as_deref()];
+        }
+    });
+    if let Err(error) = published {
+        log::warn!("could not publish the open room for handoff: {error}");
+    }
+}
+
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "tauri extracts command arguments by value"
+)]
+pub(crate) fn set_app_lock_cover(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    app.run_on_main_thread(move || {
+        let Some(class) = AnyClass::get(c"SableAppLock") else {
+            log::warn!("app lock cover is unavailable");
+            return;
+        };
+        // SAFETY: SableAppLock declares setCovering: taking a BOOL and returning void
+        unsafe {
+            let _: () = msg_send![class, setCovering: enabled];
+        }
+    })
+    .map_err(|error| error.to_string())
+}
+
 // WKWebView cannot hide the form accessory bar, so swap WKContentView's class for a subclass whose inputAccessoryView is nil.
 const extern "C-unwind" fn input_accessory_view_nil(
     _this: &AnyObject,
@@ -804,6 +853,67 @@ pub(crate) fn hide_form_accessory_bar(window: &tauri::WebviewWindow) {
             };
             // SAFETY: subclass derives from the view's current class and adds no ivars, so the layout is unchanged
             unsafe { AnyObject::set_class(subview, subclass) };
+        }
+    });
+}
+
+const PREFER_60_FPS_FEATURE_KEY_BASE64: &str =
+    "UHJlZmVyUGFnZVJlbmRlcmluZ1VwZGF0ZXNOZWFyNjBGUFNFbmFibGVk";
+const FEATURES_SELECTOR_BASE64: &str = "X2ZlYXR1cmVz";
+const SET_ENABLED_FOR_FEATURE_SELECTOR_BASE64: &str = "X3NldEVuYWJsZWQ6Zm9yRmVhdHVyZTo=";
+const FEATURE_KEY_SELECTOR_BASE64: &str = "a2V5";
+
+fn decode_private_name(encoded: &str) -> Option<String> {
+    let bytes = STANDARD.decode(encoded).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn private_selector(encoded: &str) -> Option<Sel> {
+    let name = CString::new(decode_private_name(encoded)?).ok()?;
+    Some(Sel::register(&name))
+}
+
+pub(crate) fn render_at_display_rate(window: &tauri::WebviewWindow) {
+    let _ = window.with_webview(|webview| {
+        let (
+            Some(features_selector),
+            Some(set_enabled_selector),
+            Some(key_selector),
+            Some(feature_key),
+        ) = (
+            private_selector(FEATURES_SELECTOR_BASE64),
+            private_selector(SET_ENABLED_FOR_FEATURE_SELECTOR_BASE64),
+            private_selector(FEATURE_KEY_SELECTOR_BASE64),
+            decode_private_name(PREFER_60_FPS_FEATURE_KEY_BASE64),
+        )
+        else {
+            return;
+        };
+        let class = objc2::class!(WKPreferences);
+        if class.class_method(features_selector).is_none()
+            || !class.responds_to(set_enabled_selector)
+        {
+            return;
+        }
+        // SAFETY: with_webview runs on the main thread and inner() is the live WKWebView
+        let webview: &AnyObject = unsafe { &*webview.inner().cast::<AnyObject>() };
+        // SAFETY: WKWebView.configuration returns a non-nil WKWebViewConfiguration
+        let configuration: &AnyObject = unsafe { msg_send![webview, configuration] };
+        // SAFETY: WKWebViewConfiguration.preferences returns the non-nil WKPreferences the page reads
+        let preferences: &AnyObject = unsafe { msg_send![configuration, preferences] };
+        // SAFETY: +[WKPreferences _features] returns a non-nil NSArray of _WKFeature, checked above
+        let features: &NSArray<AnyObject> = unsafe { class.send_message(features_selector, ()) };
+        for feature in features.to_vec() {
+            // SAFETY: _WKFeature.key returns the non-nil preference key NSString
+            let key: &NSString = unsafe { (&*feature).send_message(key_selector, ()) };
+            if key.to_string() == feature_key {
+                // SAFETY: _setEnabled:forFeature: takes (BOOL, _WKFeature) and returns void, checked above
+                unsafe {
+                    let _: () = preferences
+                        .send_message(set_enabled_selector, (objc2::runtime::Bool::NO, &*feature));
+                }
+                return;
+            }
         }
     });
 }
@@ -1076,4 +1186,138 @@ pub(crate) fn set_badge_count(app: tauri::AppHandle, count: isize) -> Result<(),
             unsafe { msg_send![center, setBadgeCount: count, withCompletionHandler: &*done] };
     })
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[expect(
+    deprecated,
+    reason = "MKReverseGeocodingRequest needs iOS 26 and the app supports 15.4"
+)]
+pub(crate) async fn reverse_geocode(
+    app: tauri::AppHandle,
+    latitude: f64,
+    longitude: f64,
+) -> Result<Option<String>, String> {
+    use objc2::AllocAnyThread;
+    use objc2_core_location::{CLGeocoder, CLLocation, CLPlacemark};
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        // SAFETY: +new takes no arguments
+        let geocoder = unsafe { CLGeocoder::new() };
+        // SAFETY: the allocation is fresh and initialized once with two scalars
+        let location = unsafe {
+            CLLocation::initWithLatitude_longitude(CLLocation::alloc(), latitude, longitude)
+        };
+        let sender = Mutex::new(Some(sender));
+        // Keeps the geocoder alive until CoreLocation answers.
+        let keep = geocoder.clone();
+        let completion = RcBlock::new(
+            move |placemarks: *mut NSArray<CLPlacemark>, _error: *mut NSError| {
+                let _ = &keep;
+                // SAFETY: CoreLocation hands a valid array or nil, alive for the handler's duration
+                let label = unsafe { placemarks.as_ref() }
+                    .and_then(NSArray::firstObject)
+                    .and_then(|placemark| placemark_label(&placemark));
+                if let Ok(mut sender) = sender.lock()
+                    && let Some(sender) = sender.take()
+                {
+                    let _ = sender.send(label);
+                }
+            },
+        );
+        // SAFETY: the block matches CLGeocodeCompletionHandler and CoreLocation copies it
+        unsafe {
+            geocoder
+                .reverseGeocodeLocation_completionHandler(&location, RcBlock::as_ptr(&completion));
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "geocoder dropped the request".into())
+}
+
+#[expect(deprecated, reason = "CLPlacemark is what CLGeocoder returns")]
+fn placemark_label(placemark: &objc2_core_location::CLPlacemark) -> Option<String> {
+    // SAFETY: plain property getters on a live placemark
+    let place = unsafe { placemark.areasOfInterest() }.and_then(|areas| areas.firstObject());
+    // SAFETY: as above
+    let name = unsafe { placemark.name() };
+    // SAFETY: as above
+    let locality = unsafe { placemark.locality() };
+    let primary = place.or(name).map(|text| text.to_string())?;
+    Some(match locality.map(|text| text.to_string()) {
+        Some(locality) if !primary.contains(&locality) => format!("{primary}, {locality}"),
+        _ => primary,
+    })
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct Place {
+    label: String,
+    latitude: f64,
+    longitude: f64,
+}
+
+#[tauri::command]
+#[expect(
+    deprecated,
+    reason = "MKLocalSearch would need MapKit bindings and the app supports 15.4"
+)]
+pub(crate) async fn search_places(
+    app: tauri::AppHandle,
+    query: String,
+) -> Result<Vec<Place>, String> {
+    use objc2_core_location::{CLGeocoder, CLPlacemark};
+
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        // SAFETY: +new takes no arguments
+        let geocoder = unsafe { CLGeocoder::new() };
+        let sender = Mutex::new(Some(sender));
+        // Keeps the geocoder alive until CoreLocation answers.
+        let keep = geocoder.clone();
+        let completion = RcBlock::new(
+            move |placemarks: *mut NSArray<CLPlacemark>, _error: *mut NSError| {
+                let _ = &keep;
+                // SAFETY: CoreLocation hands a valid array or nil, alive for the handler's duration
+                let places = unsafe { placemarks.as_ref() }
+                    .map(|placemarks| {
+                        placemarks
+                            .iter()
+                            .filter_map(|placemark| place(&placemark))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Ok(mut sender) = sender.lock()
+                    && let Some(sender) = sender.take()
+                {
+                    let _ = sender.send(places);
+                }
+            },
+        );
+        let query = NSString::from_str(&query);
+        // SAFETY: the block matches CLGeocodeCompletionHandler and CoreLocation copies it
+        unsafe {
+            geocoder.geocodeAddressString_completionHandler(&query, RcBlock::as_ptr(&completion));
+        }
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .await
+        .map_err(|_| "geocoder dropped the request".into())
+}
+
+#[expect(deprecated, reason = "CLPlacemark is what CLGeocoder returns")]
+fn place(placemark: &objc2_core_location::CLPlacemark) -> Option<Place> {
+    // SAFETY: plain property getter on a live placemark
+    let location = unsafe { placemark.location() }?;
+    // SAFETY: plain property getter on a live location
+    let coordinate = unsafe { location.coordinate() };
+    Some(Place {
+        label: placemark_label(placemark)?,
+        latitude: coordinate.latitude,
+        longitude: coordinate.longitude,
+    })
 }

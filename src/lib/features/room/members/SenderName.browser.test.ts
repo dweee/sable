@@ -1,8 +1,20 @@
-import { expect, test } from 'vitest';
+import { afterEach, expect, onTestFinished, test } from 'vitest';
+import { commands } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 import { senderDisplayColors } from './members.js';
 import SenderName from './SenderName.svelte';
+
+declare module 'vitest/browser' {
+  interface BrowserCommands {
+    emulateColorScheme: (scheme: 'light' | 'dark') => Promise<void>;
+  }
+}
+
+afterEach(async () => {
+  document.documentElement.classList.remove('dark');
+  await commands.emulateColorScheme('light');
+});
 
 const pronouns = [
   { summary: 'she/her', language: null },
@@ -214,4 +226,40 @@ test('a long name with an account name never runs into the timestamp', async () 
       `account name overlaps the time at ${String(width)}px`
     ).toBeLessThanOrEqual(time.getBoundingClientRect().left);
   }
+});
+
+test('brings the pills back when a long name gets room again', async () => {
+  const container = await mount(600, { displayName: 'A persona name that is very long' });
+  await settle();
+  const wide = pillTexts(container);
+  container.style.width = `${name(container).offsetWidth}px`;
+  await settle();
+  expect(visiblePills(container)).toHaveLength(0);
+
+  container.style.width = '600px';
+  await settle();
+  expect(pillTexts(container)).toEqual(wide);
+});
+
+test('a pinned dark theme shows the dark-corrected name colour on a light browser', async () => {
+  await commands.emulateColorScheme('light');
+  document.documentElement.classList.add('dark');
+  const screen = await render(SenderName, {
+    displayName: 'Alice',
+    colors: {
+      nameColor: 'red',
+      nameColorLight: '#b0306a',
+      nameColorDark: '#f09ac0',
+      tinted: true,
+    },
+  });
+
+  const element = name(screen.container);
+  const probe = document.createElement('span');
+  probe.style.color = '#f09ac0';
+  document.body.append(probe);
+  onTestFinished(() => {
+    probe.remove();
+  });
+  expect(getComputedStyle(element).color).toBe(getComputedStyle(probe).color);
 });

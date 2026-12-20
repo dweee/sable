@@ -66,6 +66,8 @@
   import TimelineAnnouncements from './TimelineAnnouncements.svelte';
   import TimelineSkeleton from './TimelineSkeleton.svelte';
   import TypingIndicator, { type TypingUser } from './TypingIndicator.svelte';
+  import { formatFullTimestamp } from '#lib/ui/date-time.js';
+  import { selectionCopyText } from './selection-copy';
   import { TimelineEventIndex } from './timeline-event-index';
   import {
     cumulativeReadBy,
@@ -92,6 +94,7 @@
   } from './timeline-layout';
 
   import type { TimelineCallbacks } from './timeline-row.svelte.js';
+  import { provideTimelineRoom } from './timeline-room';
 
   interface Props {
     timeline: RoomTimeline;
@@ -184,6 +187,18 @@
 
   const dialogs = provideMessageDialogs(new MessageDialogs());
   const messageMenu = provideMessageMenu(new OpenMessageMenu());
+  provideTimelineRoom({
+    roomId: () => roomId ?? '',
+    currentUserId: () => currentUserId ?? null,
+    canRedactOwn: () => canRedactOwn,
+    canRedactOthers: () => canRedactOthers,
+    canPin: () => canPin,
+    encrypted: () => encrypted,
+    members: () => members,
+    events: () => events,
+    callbacks: () => callbacks,
+    onMenuOpenChange: () => setMenuOpen,
+  });
 
   const unread = new TimelineUnread();
   const appLayout = new AppLayout();
@@ -348,6 +363,14 @@
     else if (atLatest && opened && !jumpingUnread && !unread.background) unread.reachLatest();
   });
   let holdAtLatest = $state(untrack(() => !preferences.openRoomsAtUnread && hasUnread));
+  const initializeUnread = () =>
+    unread.initialize(
+      timeline.items,
+      hasUnread,
+      onLoadReadMarker,
+      eventItems,
+      timeline.readMarkerEventId
+    );
   let hadUnread = untrack(() => hasUnread);
   $effect(() => {
     if (hadUnread && !hasUnread && unread.initialized && !holdAtLatest)
@@ -586,13 +609,7 @@
       return;
     }
     await engine.update(entries);
-    const initializingUnread = unread.initialize(
-      timeline.items,
-      hasUnread,
-      onLoadReadMarker,
-      eventItems,
-      timeline.readMarkerEventId
-    );
+    const initializingUnread = initializeUnread();
     const landingPending = landingEventId !== null && onRequestUnread !== undefined;
     const remembered =
       viewScope && live && !focusEventId ? recallTimelineView(viewScope) : undefined;
@@ -717,6 +734,14 @@
     event.preventDefault();
     const page = viewport.clientHeight * KEY_PAGE_FRACTION;
     viewport.scrollBy({ top: event.key === 'PageUp' ? -page : page });
+  }
+  function copySelection(event: ClipboardEvent): void {
+    const { clipboardData } = event;
+    if (!viewport || !clipboardData) return;
+    const text = selectionCopyText(getSelection(), viewport, formatFullTimestamp);
+    if (text === null) return;
+    clipboardData.setData('text/plain', text);
+    event.preventDefault();
   }
   const ARTICLE = 'article.message:not([aria-hidden="true"])';
   const KEY_PAGE_ITEMS = 8;
@@ -1056,13 +1081,7 @@
     unreadError = null;
     const current = () => !disposed && !navigation.signal.aborted;
     try {
-      await unread.initialize(
-        timeline.items,
-        hasUnread,
-        onLoadReadMarker,
-        eventItems,
-        timeline.readMarkerEventId
-      );
+      await initializeUnread();
       if (unread.failed) {
         unreadError = 'jump';
         return;
@@ -1262,20 +1281,7 @@
     selected={replyEventId !== null && item.event_id === replyEventId}
     editing={edited}
     editor={edited ? inlineEditor : undefined}
-    {...callbacks}
-    {currentUserId}
-    {canRedactOwn}
-    {canRedactOthers}
-    {canPin}
-    {encrypted}
-    {members}
-    layout={preferences.layout}
-    alignOwn={preferences.alignOwnMessages}
-    avatarsInHeaders={preferences.avatarsInMessageHeaders}
     onJumpToEvent={onJumpToEvent && ((target: string) => jumpFrom(item.event_id, target))}
-    {events}
-    onMenuOpenChange={setMenuOpen}
-    {roomId}
   />
 {/snippet}
 
@@ -1316,8 +1322,9 @@
   <Alert class="timeline-error" variant="critical" role="alert">
     {i18n.t('timeline.loadFailed')}
     {#if onRetryLoad}
-      <Button type="button" onclick={() => void onRetryLoad?.()}>{i18n.t('common.tryAgain')}</Button
-      >
+      <Button type="button" onclick={() => void onRetryLoad?.()}>
+        {i18n.t('common.tryAgain')}
+      </Button>
     {/if}
   </Alert>
 {/if}
@@ -1330,6 +1337,7 @@
 
 <div
   class={['timeline-content', `spacing-${preferences.messageSpacing}`]}
+  data-sable="timeline"
   style={timelineLayoutStyle(preferences.messageSpacing)}
   {@attach attachTimelineKeys}
 >
@@ -1363,11 +1371,11 @@
           onclick={() => void jumpToUnread()}
         >
           <ArrowUpIcon />
-          <span
-            >{unreadCount > 0
+          <span>
+            {unreadCount > 0
               ? i18n.t('timeline.unreadCount', { count: unreadCount })
-              : i18n.t('timeline.newMessagesUnknown')}</span
-          >
+              : i18n.t('timeline.newMessagesUnknown')}
+          </span>
           <span class="unread-action">{i18n.t('timeline.jumpToUnread')}</span>
         </Button>
         {#if onMarkRead}
@@ -1383,11 +1391,9 @@
         {/if}
       </div>
       {#if unreadError !== null}
-        <Alert variant="critical" role="alert"
-          >{i18n.t(
-            unreadError === 'jump' ? 'timeline.unreadJumpFailed' : 'timeline.markReadFailed'
-          )}</Alert
-        >
+        <Alert variant="critical" role="alert">
+          {i18n.t(unreadError === 'jump' ? 'timeline.unreadJumpFailed' : 'timeline.markReadFailed')}
+        </Alert>
       {/if}
     </div>
   {/if}
@@ -1427,6 +1433,7 @@
         aria-busy={timeline.backwardPagination === 'loading' || futureLoading}
         tabindex="-1"
         onkeydown={feedKeydown}
+        oncopy={copySelection}
         {@attach mountWindow}
         {@attach feedItems}
         {@attach userScrollMarker}
@@ -1564,6 +1571,13 @@
                   >
                     <ArrowDownIcon />
                   </IconButton>
+                  {#if unreadCount > 0}
+                    <UnreadBadge
+                      class="mention-count"
+                      counts={{ unread: unreadCount, highlight: 0 }}
+                      aria-hidden="true"
+                    />
+                  {/if}
                 {:else}
                   <Button
                     {...props}
@@ -1838,7 +1852,11 @@
     z-index: 4;
   }
 
-  .jump-to-mention-motion {
+  .jump-to-mention-motion,
+  .jump-to-latest-motion {
+    backdrop-filter: var(--timeline-overlay-backdrop, none);
+    background: var(--timeline-overlay-container, var(--surface-container));
+    border-radius: var(--radii-pill);
     pointer-events: auto;
     position: relative;
   }
@@ -1850,10 +1868,7 @@
     min-width: var(--timeline-indicator-size);
   }
 
-  .jump-to-latest-motion {
-    pointer-events: auto;
-  }
-
+  .jump-to-latest-motion :global(.mention-count),
   .jump-to-mention-motion :global(.mention-count) {
     inset-block-start: calc(var(--space-100) * -1);
     inset-inline-end: calc(var(--space-100) * -1);
@@ -1872,6 +1887,14 @@
     background-image: none;
     border-radius: 50%;
     box-shadow: var(--shadow-float);
+  }
+
+  :global(button.jump-to-latest:not(.jump-back)) {
+    --button-container: var(--primary-container);
+    --button-container-hover: var(--primary-container-hover);
+    --button-container-active: var(--primary-container-active);
+    --button-line: var(--primary-container-line);
+    --button-on-container: var(--primary-on-container);
   }
 
   :global(button.btn.jump-back) {

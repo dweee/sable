@@ -14,6 +14,7 @@
   import type { MatrixLink } from '#lib/rooms/matrix-link.js';
   import { TIMELINE_LAYOUT_STYLE, timelineLayoutStyle } from '../timeline/timeline-layout';
   import { isCollapsed } from '../timeline/timeline-format';
+  import { provideTimelineRoom } from '../timeline/timeline-room';
   import { preferences } from '#lib/settings/preferences.svelte.js';
 
   interface Props {
@@ -56,12 +57,31 @@
     timeline = false,
   }: Props = $props();
 
+  provideTimelineRoom({
+    roomId: () => roomId,
+    currentUserId: () => null,
+    canRedactOwn: () => true,
+    canRedactOthers: () => false,
+    canPin: () => true,
+    encrypted: () => null,
+    members: () => members,
+    events: () => undefined,
+    callbacks: () => ({ onMatrixLink, onOpenMedia, onSenderProfile }),
+    onMenuOpenChange: () => undefined,
+  });
+
   const eventItems = useEventItems();
   let shown = $derived.by(() => {
     if (item) return item;
     const fetched = eventItems.get(roomId, eventId) ?? null;
     return undecrypted(fetched) ? null : fetched;
   });
+  let lastShown: TimelineItemView | null = null;
+  function keepShown(current: TimelineItemView | null): TimelineItemView | null {
+    if (current) lastShown = current;
+    return lastShown;
+  }
+  let rendered = $derived(keepShown(shown));
   let previous = $derived(previousEventId ? eventItems.get(roomId, previousEventId) : null);
   let collapsed = $derived(
     shown && previous ? isCollapsed([previous, shown], 1, preferences.replyPreviewStyle) : false
@@ -88,24 +108,19 @@
   style={timeline ? timelineLayoutStyle(preferences.messageSpacing) : TIMELINE_LAYOUT_STYLE}
   {@attach timeline && onJumpToEvent ? openMessage : undefined}
 >
-  {#if shown}
+  {#if shown && rendered}
     {#key roomId}
       <MessageScope {roomId}>
         <TimelineItem
-          item={shown}
+          item={rendered}
           {collapsed}
           preview
           {headerAction}
           {loadPreviewProfile}
           {timeAction}
-          {roomId}
-          {members}
           layout={timeline ? preferences.layout : 'modern'}
           alignOwn={timeline && preferences.alignOwnMessages}
-          {onMatrixLink}
           {onJumpToEvent}
-          {onOpenMedia}
-          {onSenderProfile}
         />
       </MessageScope>
     {/key}

@@ -1,3 +1,4 @@
+import type { CDPSession } from '@vitest/browser-playwright';
 import { afterEach, expect, test, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -38,6 +39,9 @@ function activeCall({
     inputMode: 'voice-activity',
     encryptsMedia: false,
     canScreenShare: true,
+    reactions: new Map(),
+    customReactions: { list: [], load: async () => {} },
+    ownReactionActive: false,
     canSwitchCamera: true,
     audioRoutes: { list: () => Promise.resolve([]), select: () => Promise.resolve() },
     localVideo: nativeVideo ? overlay : undefined,
@@ -103,20 +107,19 @@ test.each([
   'waking the resting stage at %ix%i leaves stop watching clear of the status without firing hidden controls',
   async (width, height) => {
     await page.viewport(width, height);
-    const toggleMicrophone = vi.fn();
-    const container = await renderCall({
-      ...activeCall({
-        participants: [{ identity: 'bob', camera: track, microphone: track, screenShare: share }],
-        watchedScreenShareIds: [share.id],
-      }),
-      toggleMicrophone,
+    const session = activeCall({
+      participants: [{ identity: 'bob', camera: track, microphone: track, screenShare: share }],
+      watchedScreenShareIds: [share.id],
     });
+    const toggleMicrophone = vi.fn(() => Promise.resolve());
+    session.toggleMicrophone = toggleMicrophone;
+    const container = await renderCall(session);
     const stage = container.querySelector<HTMLElement>('.stage');
     const status = container.querySelector<HTMLElement>('.status');
     const stop = container.querySelector<HTMLElement>('.stop-watching button');
     if (!stage || !status || !stop) throw new Error('call not rendered');
     const mute = page.getByRole('button', { name: 'Mute microphone', exact: true });
-    const touch = cdp();
+    const touch: CDPSession = cdp();
 
     async function tapMute(): Promise<void> {
       const box = mute.element().getBoundingClientRect();
@@ -174,10 +177,9 @@ async function renderWatchedScreen(width = 1200, height = 800) {
 }
 
 function transformOf(video: HTMLElement) {
-  const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(
-    video.style.transform
-  );
-  return match ? { x: Number(match[1]), y: Number(match[2]), zoom: Number(match[3]) } : null;
+  const match = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(video.style.transform);
+  const zoom = video.style.getPropertyValue('--zoom');
+  return match && zoom ? { x: Number(match[1]), y: Number(match[2]), zoom: Number(zoom) } : null;
 }
 
 function pointer(
@@ -220,6 +222,21 @@ test('the wheel zooms a watched screen towards the pointer and a double click re
     new MouseEvent('dblclick', { clientX: at.x, clientY: at.y, button: 0, bubbles: true })
   );
   await expect.poll(() => video.style.transform).toBe('');
+});
+
+test('a zoomed screen grows the video itself so adaptive stream asks for a sharper layer', async () => {
+  const { frame, video } = await renderWatchedScreen();
+  const box = frame.getBoundingClientRect();
+  frame.dispatchEvent(
+    new MouseEvent('dblclick', {
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+      button: 0,
+      bubbles: true,
+    })
+  );
+  await expect.poll(() => video.clientWidth).toBeCloseTo(frame.clientWidth * 2, 0);
+  expect(video.clientHeight).toBeCloseTo(frame.clientHeight * 2, 0);
 });
 
 test('dragging pans a zoomed screen within its edges', async () => {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { serverNameOf } from '#lib/matrix-id.js';
+  import { redact } from '#lib/privacy/redact.js';
   import type { RoomPowerLevelsView, RoomListItemView } from '#src/generated/protocol';
   import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -13,6 +14,7 @@
   import SettingsRow from '#lib/ui/primitives/SettingsRow.svelte';
   import SettingsSection from '#lib/ui/primitives/SettingsSection.svelte';
   import StatusBadge from '#lib/ui/primitives/StatusBadge.svelte';
+  import { restartFieldKeyboard } from '#lib/ui/keyboard-reset.js';
   import TextInput from '#lib/ui/primitives/TextInput.svelte';
   import { isComposingKey } from '#lib/ui/shortcuts/binding.js';
 
@@ -35,6 +37,7 @@
   let canonical = $state<string | null>(null);
   let alternatives = $state.raw<string[]>([]);
   let draft = $state('');
+  let draftField: HTMLInputElement | undefined;
   let busy = $state(false);
   let selected = $derived.by<ReadonlySet<string>>(() => {
     void roomId;
@@ -135,6 +138,7 @@
     void change(async () => {
       await core.rpc.rooms.createAlias({ room_id: target, alias });
       draft = '';
+      restartFieldKeyboard(draftField);
     }, 'alias creation');
   }
 
@@ -196,7 +200,7 @@
   {#if published.length > 0}
     <ul class="settings-rows">
       {#each published as alias (alias)}
-        <SettingsRow title={alias}>
+        <SettingsRow title={redact(alias)}>
           {#if alias === canonical}
             <StatusBadge variant="primary" label={i18n.t('room.addressesMain')} />
             {#if canEdit}
@@ -291,7 +295,7 @@
   {#if aliases.length > 0}
     <ul class="settings-rows">
       {#each aliases as alias (alias)}
-        <SettingsRow title={alias}>
+        <SettingsRow title={redact(alias)}>
           {#snippet before()}
             {#if canEdit}
               <label class="alias-select">
@@ -346,6 +350,9 @@
       <div class="inline">
         <TextInput
           bind:value={draft}
+          {@attach (node: HTMLInputElement) => {
+            draftField = node;
+          }}
           placeholder={i18n.t('room.addressesPlaceholder')}
           aria-label={i18n.t('common.add')}
           onkeydown={(event: KeyboardEvent) => {

@@ -25,7 +25,6 @@ vi.mock('#lib/rooms/presence.svelte.js', async () => {
 });
 
 import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
-import { RoomMemberLoader } from '#lib/rooms/room-members.svelte.js';
 import { RoomCosmetics } from '#lib/rooms/room-cosmetics.svelte.js';
 
 import TimelineItemHarness from './TimelineItemHarness.test.svelte';
@@ -33,7 +32,12 @@ import { core, press, resetTimelineItemTest, item, replyItem } from './timeline-
 import { FOUNDER_POWER_LEVEL, powerTag } from '../members/power-tags';
 import { tagForLevel } from '../settings/power-level-tags';
 
-afterEach(resetTimelineItemTest);
+afterEach(() => {
+  resetTimelineItemTest();
+  core.profile.mockReturnValue(null);
+  preferences.usernameClick = 'mention';
+  setPreference('filterPronounsByLanguage', true);
+});
 
 test('shows the sender’s role icon after their name', async () => {
   render(TimelineItemHarness, {
@@ -50,7 +54,7 @@ test('shows the sender’s role icon after their name', async () => {
   expect(icon?.previousElementSibling?.classList.contains('sender-identity')).toBe(true);
 });
 
-test('shows the role name on hover only when the setting is on', async () => {
+test('shows the role name on hover when the setting is on', async () => {
   setPreference('showRoleTooltip', true);
   render(TimelineItemHarness, {
     props: {
@@ -67,7 +71,7 @@ test('shows the role name on hover only when the setting is on', async () => {
 });
 
 test('displays saved founder flair on a message', async () => {
-  core.userProfile.mockResolvedValue({ name_color_light: null, name_color_dark: null });
+  core.profile.mockReturnValue({ name_color_light: null, name_color_dark: null });
   const tags = {
     [FOUNDER_POWER_LEVEL]: { name: 'Founder', color: '#c04040', icon: '👑' },
   };
@@ -143,11 +147,10 @@ test('with profile on name click, the sender name opens the profile instead', as
 
   expect(onSenderProfile).toHaveBeenCalledWith('@alice:example.org', expect.any(HTMLElement), null);
   expect(onMentionUser).not.toHaveBeenCalled();
-  preferences.usernameClick = 'mention';
 });
 
 test('a per-message profile takes the sender position and names the account behind it', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     name_color_light: '#2244aa',
     name_color_dark: '#88aaff',
   });
@@ -202,7 +205,7 @@ test('without a persona the hover-only via keeps the account MXID', async () => 
 });
 
 test('shows every pronoun set from the sender account profile', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     pronouns: [
       { summary: 'she/her', language: null },
       { summary: 'they/them', language: null },
@@ -217,7 +220,7 @@ test('shows every pronoun set from the sender account profile', async () => {
 });
 
 test('lifts trailing pronouns out of the display name into a pill', async () => {
-  core.userProfile.mockResolvedValue({ pronouns: [] });
+  core.profile.mockReturnValue({ pronouns: [] });
   render(TimelineItemHarness, {
     props: {
       core,
@@ -234,7 +237,7 @@ test('lifts trailing pronouns out of the display name into a pill', async () => 
 });
 
 test('adds the display name pronouns after the structured sets', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     pronouns: [{ summary: 'they/them', language: null }],
   });
   render(TimelineItemHarness, {
@@ -255,7 +258,7 @@ test.each(['showPronouns', 'showPronounPills'] as const)(
   'keeps the display name suffix when %s is disabled',
   async (preference) => {
     setPreference(preference, false);
-    core.userProfile.mockResolvedValue({
+    core.profile.mockReturnValue({
       pronouns: [{ summary: 'they/them', language: null }],
     });
     render(TimelineItemHarness, {
@@ -278,7 +281,7 @@ test.each(['showPronouns', 'showPronounPills'] as const)(
 );
 
 test('shows only the sets tagged with the reader language', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     pronouns: [
       { summary: 'she/her', language: 'en' },
       { summary: 'elle', language: 'fr' },
@@ -296,7 +299,7 @@ test('shows only the sets tagged with the reader language', async () => {
 
 test('shows every set once the language filter is switched off', async () => {
   setPreference('filterPronounsByLanguage', false);
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     pronouns: [
       { summary: 'she/her', language: 'en' },
       { summary: 'elle', language: 'fr' },
@@ -315,7 +318,7 @@ test('shows every set once the language filter is switched off', async () => {
 });
 
 test('caps the pills at three and counts the rest', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     pronouns: [
       { summary: 'she/her', language: 'en' },
       { summary: 'they/them', language: 'en' },
@@ -366,7 +369,7 @@ test('shows the live member name over the one captured on the item', async () =>
 });
 
 test('preserves cleared room names and avatars', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     display_name: 'Old Alice',
     pronouns: [{ summary: 'they/them', language: null }],
   });
@@ -409,7 +412,6 @@ test('preserves cleared room names and avatars', async () => {
 });
 
 test('reopening a room does not replace the current sender with cached members', async () => {
-  const loader = new RoomMemberLoader();
   const oldMember = {
     user_id: '@alice:example.org',
     display_name: 'Old Alice',
@@ -422,21 +424,21 @@ test('reopening a room does not replace the current sender with cached members',
     kicked: false,
     service: false,
   };
-  await loader.load('!room:example.org', () => Promise.resolve([oldMember]));
-  loader.reset();
-  const request = Promise.withResolvers<typeof loader.members>();
-  const loading = loader.load('!room:example.org', () => request.promise);
   const message = { ...item(false), sender_name: 'New Alice', sender_avatar: null };
-  const props = { core, item: { item: message, collapsed: false, members: loader.members } };
+  const props = { core, item: { item: message, collapsed: false, members: [] } };
   const row = render(TimelineItemHarness, props);
   await tick();
 
   expect(document.querySelector('header .sender-identity-name')).toHaveTextContent('New Alice');
   expect(document.querySelector('.message-avatar .media-image')).toBeNull();
 
-  request.resolve([{ ...oldMember, display_name: 'New Alice', avatar_url: null }]);
-  await loading;
-  await row.rerender({ ...props, item: { ...props.item, members: loader.members } });
+  await row.rerender({
+    ...props,
+    item: {
+      ...props.item,
+      members: [{ ...oldMember, display_name: 'New Alice', avatar_url: null }],
+    },
+  });
 
   expect(document.querySelector('header .sender-identity-name')).toHaveTextContent('New Alice');
   expect(document.querySelector('.message-avatar .media-image')).toBeNull();
@@ -449,7 +451,8 @@ test.each([
   'room profiles stay consistent with receipts after profile loading ($name)',
   async ({ name, avatar }) => {
     const request = Promise.withResolvers<ProfileView>();
-    core.userProfile.mockReturnValue(request.promise);
+    let loaded = $state.raw<ProfileView | null>(null);
+    core.profile.mockImplementation(() => loaded);
     const userId = '@alice:example.org';
     const expectedName = name ?? userId;
     const cosmeticsCore = {
@@ -512,7 +515,7 @@ test.each([
       })
     ).toBeInTheDocument();
 
-    request.resolve({
+    const loadedProfile = {
       user_id: userId,
       display_name: name,
       avatar_url: avatar,
@@ -531,7 +534,9 @@ test.each([
       extra: [],
       supporter_awards: null,
       legacy_fields: [],
-    });
+    };
+    request.resolve(loadedProfile);
+    loaded = loadedProfile;
     await vi.waitFor(() => {
       expect(document.querySelector('header .sender-identity-pronoun')).toHaveTextContent(
         'they/them'

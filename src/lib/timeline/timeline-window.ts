@@ -110,6 +110,7 @@ export class TimelineWindow<T> {
   private pinned = true;
   private ready = false;
   private touching = false;
+  private bouncing = false;
   private active = false;
   private scrollingUp = false;
   private jumping = false;
@@ -198,6 +199,7 @@ export class TimelineWindow<T> {
     );
     listen('touchstart', () => {
       this.touching = true;
+      this.bouncing = false;
       this.interact();
     });
     listen('pointerdown', () => {
@@ -651,10 +653,13 @@ export class TimelineWindow<T> {
     if (delta === 0) return delta;
     this.scrollingUp = delta < 0;
     for (const anchor of this.anchors) anchor.top -= delta;
+    if (!this.touching && offset > viewport.scrollHeight - viewport.clientHeight + EPSILON)
+      this.bouncing = true;
     const resized = this.ready && !this.active && viewport.clientHeight !== this.viewportHeight;
     if (!this.jumping)
       this.pinned =
-        this.atEnd(delta > 0 ? 2 : EPSILON, offset) || (this.pinned && (delta > 0 || resized));
+        this.atEnd(delta > 0 ? 2 : EPSILON, offset) ||
+        (this.pinned && (delta > 0 || resized || this.bouncing));
     return delta;
   }
 
@@ -802,6 +807,7 @@ export class TimelineWindow<T> {
       }
       this.active = false;
       this.jumping = false;
+      this.bouncing = false;
       void this.settle();
     }, QUIET_MS);
   }

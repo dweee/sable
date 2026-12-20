@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { redact } from '#lib/privacy/redact.js';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
@@ -13,7 +14,6 @@
   import { pushOverride } from '#lib/notifications/push-config.js';
   import { logoutWithPush } from '#lib/features/notifications/web-push.js';
   import { i18n } from '#lib/i18n.js';
-  import { UserProfile } from '#lib/profile/user-profile.svelte.js';
   import ActionMenu from '#lib/ui/primitives/ActionMenu.svelte';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import Button from '#lib/ui/primitives/Button.svelte';
@@ -29,7 +29,6 @@
   import Tooltip from '#lib/ui/primitives/Tooltip.svelte';
   import { toasts } from '#lib/ui/toasts.svelte.js';
   import AccountMenuItems from './AccountMenuItems.svelte';
-  import { AccountDirectory } from './account-directory.svelte.js';
   import { SignOutGuard } from './sign-out-guard.svelte.js';
   import SignOutWarningDialog from './SignOutWarningDialog.svelte';
   import '#lib/ui/primitives/nav-tab.css';
@@ -45,7 +44,6 @@
   let { mode }: Props = $props();
   const core = useCoreClient();
   const presenceStore = usePresenceStore();
-  const accountProfiles = new AccountDirectory(core);
   const signOut = new SignOutGuard(core);
   let switching = $state(false);
   let accountSwitching = $state(true);
@@ -54,9 +52,8 @@
   let accountToLogout = $derived(
     core.accounts.find((account) => account.account_id === logoutAccountId) ?? null
   );
-  const ownProfile = new UserProfile(core, () => core.session?.user_id);
-  let activeProfile = $derived(ownProfile.current);
-  let displayName = $derived(activeProfile?.display_name ?? core.session?.user_id ?? '?');
+  let activeProfile = $derived(core.profile(core.session?.user_id));
+  let displayName = $derived(activeProfile?.display_name ?? redact(core.session?.user_id ?? '?'));
   let userStatus = $derived(
     resolveUserStatus(activeProfile, presenceStore.get(core.session?.user_id ?? ''))
   );
@@ -218,15 +215,15 @@
               <StatusEmoji emoji={userStatus?.emoji} />
               {#if userStatus?.text}{userStatus?.text}{:else}<span
                   class="account-profile-status-placeholder"
-                  >{i18n.t('common.statusPlaceholder')}</span
-                >{/if}
+                >
+                  {i18n.t('common.statusPlaceholder')}
+                </span>{/if}
             </p>
           </button>
         {/snippet}
       </ProfileCard>
       <AccountMenuItems
         accounts={core.accounts}
-        profiles={accountProfiles}
         currentAccountId={core.session?.account_id}
         {switching}
         onSwitch={switchAccount}
@@ -261,19 +258,21 @@
   {#if accountToLogout}
     <div class="logout-dialog">
       <h2>{i18n.t('settings.logout')}</h2>
-      <p>{accountToLogout.user_id}</p>
+      <p>{redact(accountToLogout.user_id)}</p>
       <DialogActions>
-        <Button variant="ghost" disabled={switching} onclick={() => (logoutAccountId = null)}
-          >{i18n.t('common.cancel')}</Button
-        >
+        <Button variant="ghost" disabled={switching} onclick={() => (logoutAccountId = null)}>
+          {i18n.t('common.cancel')}
+        </Button>
         <Button
           variant="danger"
           loading={switching}
           onclick={() => {
             const accountId = accountToLogout?.account_id;
             if (accountId) void logoutAccount(accountId).then(() => (logoutAccountId = null));
-          }}>{i18n.t('settings.logout')}</Button
+          }}
         >
+          {i18n.t('settings.logout')}
+        </Button>
       </DialogActions>
     </div>
   {/if}

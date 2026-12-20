@@ -15,6 +15,7 @@ mod flatpak_updates;
 pub use flatpak_updates::watch_flatpak_updates;
 
 use std::{
+    collections::HashMap,
     io::{self, Write},
     sync::{
         Arc, Mutex, Once, OnceLock, PoisonError,
@@ -38,6 +39,12 @@ use sable_core::{
     store::ExclusiveFileSessionStore,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
+
+#[napi(object)]
+pub struct ServedMedia {
+    pub bytes: Buffer,
+    pub headers: HashMap<String, String>,
+}
 
 type Callback = ThreadsafeFunction<String, (), String, Status, false>;
 
@@ -123,8 +130,8 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for MakeJsLogWriter {
     }
 }
 
-fn init(filter: &str) {
-    use tracing_subscriber::prelude::*;
+fn init(env_filter: Option<String>) {
+    use tracing_subscriber::{filter::LevelFilter, prelude::*};
 
     INIT.call_once(|| {
         let previous = std::panic::take_hook();
@@ -133,14 +140,21 @@ fn init(filter: &str) {
             eprintln!("{PANIC_MARKER}{}", info.to_string().replace('\n', " "));
         }));
 
-        let (targets, handle) = tracing_subscriber::reload::Layer::new(log_targets(filter));
+        let terminal = if env_filter.is_some() {
+            LevelFilter::TRACE
+        } else {
+            LevelFilter::WARN
+        };
+        let filter = env_filter.unwrap_or_else(|| DEFAULT_LOG_FILTER.to_owned());
+        let (targets, handle) = tracing_subscriber::reload::Layer::new(log_targets(&filter));
         if tracing_subscriber::registry()
             .with(targets)
             .with(sable_core::binding::ErrorLayer::default())
             .with(
                 tracing_subscriber::fmt::layer()
                     .with_ansi(false)
-                    .with_writer(io::stderr),
+                    .with_writer(io::stderr)
+                    .with_filter(terminal),
             )
             .with(
                 tracing_subscriber::fmt::layer()
@@ -184,7 +198,7 @@ pub fn install_keyring(
     data_dir: String,
     log_filter: Option<String>,
 ) -> napi::Result<()> {
-    init(&log_filter.unwrap_or_else(|| DEFAULT_LOG_FILTER.to_owned()));
+    init(log_filter);
     sable_core::secrets::install_os_keyring_or_files(service, &std::path::PathBuf::from(data_dir))
         .map_err(|error| napi::Error::new(Status::GenericFailure, error.to_string()))
 }
@@ -210,7 +224,7 @@ impl SableCore {
     #[napi(constructor)]
     #[must_use]
     pub fn new(data_dir: String, log_filter: Option<String>) -> Self {
-        init(&log_filter.unwrap_or_else(|| DEFAULT_LOG_FILTER.to_owned()));
+        init(log_filter);
 
         let (core, events) = Core::new(
             data_dir.clone(),
@@ -282,6 +296,48 @@ impl SableCore {
                     .map_err(js_err)
             },
             |_env, bytes| Ok(Buffer::from(bytes)),
+        )
+    }
+
+    #[napi]
+    pub fn register_media<'env>(
+        &self,
+        env: &'env Env,
+        source: String,
+        width: u32,
+        height: u32,
+        mime: Option<String>,
+    ) -> napi::Result<PromiseRaw<'env, String>> {
+        let core = self.core.clone();
+        env.spawn_future(async move {
+            let media = core
+                .register_media(source, width, height, mime)
+                .await
+                .map_err(js_err)?;
+            serde_json::to_string(&media)
+                .map_err(|error| js_err(core.failed_with("register_media", &error)))
+        })
+    }
+
+    #[napi]
+    pub fn served_media<'env>(
+        &self,
+        env: &'env Env,
+        handle: String,
+    ) -> napi::Result<PromiseRaw<'env, Option<ServedMedia>>> {
+        let core = self.core.clone();
+        env.spawn_future_with_callback(
+            async move { core.served_media(&handle).await.map_err(js_err) },
+            |_env, served| {
+                Ok(served.map(|served| ServedMedia {
+                    bytes: Buffer::from(served.bytes),
+                    headers: served
+                        .headers
+                        .into_iter()
+                        .map(|(name, value)| (name.to_owned(), value))
+                        .collect(),
+                }))
+            },
         )
     }
 

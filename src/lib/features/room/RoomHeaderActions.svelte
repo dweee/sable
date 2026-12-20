@@ -36,13 +36,15 @@
       ? i18n.t('timeline.threadsUnread', { count: threadsUnread })
       : i18n.t('timeline.threadsOpen')}
     aria-pressed={panels.threadsOpen}
-    onclick={() => panels.toggleThreads()}
+    onclick={() => {
+      panels.toggleThreads(desktop);
+    }}
   >
     <YarnIcon weight={panels.threadsOpen ? 'fill' : 'regular'} />
     {#if threadsUnread > 0}
-      <span class="threads-count" aria-hidden="true"
-        >{threadsUnread > 99 ? '99+' : threadsUnread}</span
-      >
+      <span class="threads-count" aria-hidden="true">
+        {threadsUnread > 99 ? '99+' : threadsUnread}
+      </span>
     {/if}
   </PanelHeaderButton>
   {#if !threadsOnly && !direct}

@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use super::{Handler, SessionHandler, Json};
 use crate::protocol::{
     EditVersionView, PaginationDirection, PinReadStateView, RelationsView, RoomListItemView,
-    RoomListOptionsView, RpcCode, RpcError, SubscriptionId, ThreadReplyView, TimelineItemView,
-    UnredactedEventView,
+    RoomListOptionsView, RpcCode, RpcError, SubscriptionId, ThreadReplyView, ThreadSidebarView,
+    TimelineItemView, UnredactedEventView,
 };
 use crate::thread_receipts::thread_receipts;
 use crate::timelines::receipt_thread_root;
@@ -51,6 +51,10 @@ domain! {
     set_pinned,
     pin_read_state,
     mark_pins_seen,
+    subscribe_pins,
+    resolve_pins,
+    subscribe_thread_sidebar,
+    discover_threads,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -194,6 +198,9 @@ pub struct PaginateParams {
 pub struct PaginateOk {
     pub direction: PaginationDirection,
     pub reached_end: bool,
+    /// The page added items, so a timeline diff carrying them follows. It can arrive after
+    /// this reply.
+    pub added: bool,
 }
 
 impl SessionHandler for PaginateParams {
@@ -227,9 +234,11 @@ impl SessionHandler for PaginateParams {
             return Ok(PaginateOk {
                 direction,
                 reached_end: true,
+                added: false,
             });
         }
         let _foreground = session.core().begin_foreground_pagination();
+        let before = timeline.items().await.len();
         let reached_end = match direction {
             PaginationDirection::Backward => timeline.paginate_backwards(count).await,
             PaginationDirection::Forward => timeline.paginate_forwards(count).await,
@@ -239,6 +248,7 @@ impl SessionHandler for PaginateParams {
         Ok(PaginateOk {
             direction,
             reached_end,
+            added: timeline.items().await.len() > before,
         })
     }
 }
@@ -377,11 +387,24 @@ impl SessionHandler for ListThreadsParams {
     type Ok = ListThreadsOk;
 
     async fn run(self, session: &SignedIn) -> Result<ListThreadsOk, RpcError> {
-        let room = session.room(&self.room_id)?;
+        session
+            .list_thread_roots(&self.room_id, self.from, self.participated)
+            .await
+    }
+}
+
+impl SignedIn {
+    pub(crate) async fn list_thread_roots(
+        &self,
+        room_id: &OwnedRoomId,
+        from: Option<String>,
+        participated: bool,
+    ) -> Result<ListThreadsOk, RpcError> {
+        let room = self.room(room_id)?;
         let options = ListThreadsOptions {
-            from: self.from,
+            from,
             limit: Some(UInt::from(50u32)),
-            include_threads: if self.participated {
+            include_threads: if participated {
                 IncludeThreads::Participated
             } else {
                 IncludeThreads::All
@@ -390,14 +413,14 @@ impl SessionHandler for ListThreadsParams {
         let threads = room
             .list_threads(options)
             .await
-            .or_failed(session.core(), "list_threads")?;
+            .or_failed(self.core(), "list_threads")?;
 
         let push = room.push_context().await.ok().flatten();
         let roots = futures_util::future::join_all(
             threads
                 .chunk
                 .into_iter()
-                .map(|event| view::standalone_item(session, &room, event, None, push.as_ref())),
+                .map(|event| view::standalone_item(self, &room, event, None, push.as_ref())),
         )
         .await
         .into_iter()
@@ -408,6 +431,29 @@ impl SessionHandler for ListThreadsParams {
             roots,
             next_batch: threads.prev_batch_token,
         })
+    }
+
+    pub(crate) async fn thread_replies(
+        &self,
+        room_id: &OwnedRoomId,
+        root_event_id: &OwnedEventId,
+        limit: u32,
+    ) -> Result<Vec<ThreadReplyView>, RpcError> {
+        let page = self
+            .room_event_relations(
+                room_id,
+                root_event_id,
+                RelationsFilter {
+                    rel_type: Some("m.thread"),
+                    event_type: None,
+                    from: None,
+                    to: None,
+                    limit: Some(limit),
+                    direction: Some(PaginationDirection::Backward),
+                },
+            )
+            .await?;
+        Ok(page.chunk.iter().filter_map(view::thread_reply).collect())
     }
 }
 
@@ -427,21 +473,9 @@ impl SessionHandler for ThreadRepliesParams {
     type Ok = Vec<ThreadReplyView>;
 
     async fn run(self, session: &SignedIn) -> Result<Vec<ThreadReplyView>, RpcError> {
-        let page = session
-            .room_event_relations(
-                &self.room_id,
-                &self.root_event_id,
-                RelationsFilter {
-                    rel_type: Some("m.thread"),
-                    event_type: None,
-                    from: None,
-                    to: None,
-                    limit: Some(self.limit.unwrap_or(50)),
-                    direction: Some(PaginationDirection::Backward),
-                },
-            )
-            .await?;
-        Ok(page.chunk.iter().filter_map(view::thread_reply).collect())
+        session
+            .thread_replies(&self.room_id, &self.root_event_id, self.limit.unwrap_or(50))
+            .await
     }
 }
 
@@ -543,7 +577,7 @@ fn receipt_sent<T>(core: &Core, result: matrix_sdk::Result<T>) -> Result<(), Rpc
             tracing::info!(context = "mark_read", "the receipt target is gone");
             Ok(())
         }
-        Err(error) => Err(core.failed_with("mark_read", &error)),
+        Err(error) => Err(core.rpc_error("mark_read", &error)),
     }
 }
 
@@ -960,6 +994,100 @@ impl SessionHandler for PinReadStateParams {
 
     async fn run(self, session: &SignedIn) -> Result<PinReadStateView, RpcError> {
         session.pin_read_state(&self.room_id).await
+    }
+}
+
+/// Closed with `timeline.unsubscribe`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribePinsParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub room_id: OwnedRoomId,
+}
+
+/// Later changes arrive as `pinned_view_diff` events for `subscription`. No pin is
+/// resolved until `resolve_pins` asks for it.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribePinsOk {
+    pub subscription: SubscriptionId,
+    pub pins: PinReadStateView,
+}
+
+impl SessionHandler for SubscribePinsParams {
+    type Ok = SubscribePinsOk;
+
+    async fn run(self, session: &SignedIn) -> Result<SubscribePinsOk, RpcError> {
+        session.subscribe_pins(self.room_id).await
+    }
+}
+
+/// Resolves the pins at `start..=stop` of the list, newest first. Ones already
+/// resolved or on their way are skipped.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct ResolvePinsParams {
+    pub subscription: SubscriptionId,
+    pub start: u32,
+    pub stop: u32,
+}
+
+impl SessionHandler for ResolvePinsParams {
+    type Ok = ();
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler trait is async and this one only signals the view"
+    )]
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.resolve_pins(self.subscription, self.start as usize, self.stop as usize)
+    }
+}
+
+/// Closed with `timeline.unsubscribe`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeThreadSidebarParams {}
+
+/// Later changes arrive as `thread_sidebar_view_diff` events for `subscription`. No room is
+/// searched for threads until `discover_threads` names it.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeThreadSidebarOk {
+    pub subscription: SubscriptionId,
+    pub sidebar: ThreadSidebarView,
+}
+
+impl SessionHandler for SubscribeThreadSidebarParams {
+    type Ok = SubscribeThreadSidebarOk;
+
+    async fn run(self, session: &SignedIn) -> Result<SubscribeThreadSidebarOk, RpcError> {
+        session.subscribe_thread_sidebar().await
+    }
+}
+
+/// Looks for the threads this account is in among `room_ids`, a few rooms at a time. A room
+/// already searched with the same `include_active` is skipped unless it went stale.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct DiscoverThreadsParams {
+    pub subscription: SubscriptionId,
+    #[cfg_attr(feature = "typegen", specta(type = Vec<String>))]
+    pub room_ids: Vec<OwnedRoomId>,
+    /// Whether threads the account took part in or was mentioned in get listed. Pins are
+    /// resolved either way.
+    pub include_active: bool,
+}
+
+impl SessionHandler for DiscoverThreadsParams {
+    type Ok = ();
+
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler trait is async and this one only signals the view"
+    )]
+    async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        session.discover_threads(self.subscription, self.room_ids, self.include_active)
     }
 }
 

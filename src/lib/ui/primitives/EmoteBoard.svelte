@@ -2,12 +2,13 @@
   import { inlineKey } from '#lib/language.svelte.js';
   import { clamp } from '#lib/clamp.js';
   import { MediaQuery } from 'svelte/reactivity';
-  import { innerWidth } from 'svelte/reactivity/window';
+  import { innerHeight, innerWidth } from 'svelte/reactivity/window';
   import type {
     EmoteCell as Cell,
     ImagePackView,
     ImageUsageView,
     PackImageView,
+    RecentUse,
   } from '#src/generated/protocol';
   import { useCoreClient } from '#lib/core/context.js';
   import GifGrid from '#lib/gif/GifGrid.svelte';
@@ -104,8 +105,20 @@
   let packs = $state.raw<ImagePackView[]>([]);
   let loading = $state(true);
   let failed = $state(false);
-  let recent = $derived(tab === 'sticker' ? stickerHistory.current : []);
+  // Held from the first loaded list, so picking does not reorder recents under the finger.
+  let heldStickers: RecentUse[] = [];
+  let heldFrequent: string[] = [];
+  let recentStickers = $derived.by(() => {
+    if (heldStickers.length === 0) heldStickers = stickerHistory.current;
+    return heldStickers;
+  });
+  let frequent = $derived.by(() => {
+    if (heldFrequent.length === 0) heldFrequent = history.current;
+    return heldFrequent;
+  });
+  let recent = $derived(tab === 'sticker' ? recentStickers : []);
   let preview = $state.raw<{ image: PackImageView; pack: ImagePackView } | null>(null);
+  let added = $state.raw<{ source: string; label: string } | null>(null);
   let activeCell = $state.raw<{ section: string; index: number }>({ section: '', index: 0 });
   let gridWidth = $state(0);
   let leadHeight = $state(0);
@@ -203,7 +216,7 @@
       ? { images: [], cells: [] }
       : emoteRecents({
           recent,
-          frequent: history.current,
+          frequent,
           images: sections.flatMap((section) => section.images),
           unicode: emojiTab,
           reactions,
@@ -496,9 +509,15 @@
       pick(cell.image, keepOpen);
       return;
     }
+    showAdded(keepOpen, cell.emoji, cellLabel(cell));
     keepPickFocus(keepOpen, cell.emoji);
     if (!reactions) rememberEmoji(cell.emoji);
     onPickUnicode?.(cell.emoji, keepOpen);
+  }
+
+  /** A phone sheet can stay open after a pick, which the board itself is not told about. */
+  function showAdded(keepOpen: boolean, source: string, label: string): void {
+    if (keepOpen || variant === 'sheet') added = { source, label };
   }
 
   function keepPickFocus(keepOpen: boolean, source: string): void {
@@ -612,9 +631,11 @@
       sections.find((section) => section.images.some((candidate) => candidate.url === image.url))
         ?.pack;
     if (owner) preview = { image, pack: owner };
+    added = null;
   }
 
   function pick(image: PackImageView, keepOpen: boolean): void {
+    showAdded(keepOpen, image.url, `:${image.shortcode}:`);
     keepPickFocus(keepOpen, image.url);
     if (!reactions) {
       if (tab === 'sticker') stickerHistory.remember(image.url);
@@ -630,24 +651,38 @@
   }
 
   const MIN_BOARD_WIDTH = 250;
+  const MIN_BOARD_HEIGHT = 250;
+  let boardWidth = $state(0);
+  let boardHeight = $state(0);
   let maxBoardWidth = $derived(Math.max(MIN_BOARD_WIDTH, (innerWidth.current ?? 0) - 32));
+  let maxBoardHeight = $derived(Math.max(MIN_BOARD_HEIGHT, (innerHeight.current ?? 0) - 32));
 
   function resizeBoard(width: number): void {
     writeBoardSize({
       width: clamp(width, MIN_BOARD_WIDTH, maxBoardWidth),
-      height: readBoardSize()?.height ?? 457,
+      height: readBoardSize()?.height ?? boardHeight,
+    });
+  }
+
+  function resizeBoardHeight(height: number): void {
+    writeBoardSize({
+      width: readBoardSize()?.width ?? boardWidth,
+      height: clamp(height, MIN_BOARD_HEIGHT, maxBoardHeight),
     });
   }
 </script>
 
 <div
   class={['board', { sheet: variant === 'sheet', resizable }]}
+  data-sable="emote-board"
   style={boardStyle}
+  bind:clientWidth={boardWidth}
+  bind:clientHeight={boardHeight}
   {@attach attachSize}
 >
   {#if resizable}
     <ResizeHandle
-      value={readBoardSize()?.width ?? 550}
+      value={readBoardSize()?.width ?? boardWidth}
       min={MIN_BOARD_WIDTH}
       max={maxBoardWidth}
       label={i18n.t('composer.resizeBoard')}
@@ -655,6 +690,16 @@
       step={16}
       shiftStep={64}
       onResize={resizeBoard}
+    />
+    <ResizeHandle
+      value={readBoardSize()?.height ?? boardHeight}
+      min={MIN_BOARD_HEIGHT}
+      max={maxBoardHeight}
+      label={i18n.t('composer.resizeBoardHeight')}
+      grow="up"
+      step={16}
+      shiftStep={64}
+      onResize={resizeBoardHeight}
     />
   {/if}
   <div class="board-head">
@@ -956,7 +1001,23 @@
     </div>
 
     <div class="preview">
-      {#if preview}
+      {#if added}
+        <span class="preview-added" role="status">
+          {#if added.source.startsWith('mxc://')}
+            <MediaImage
+              source={added.source}
+              alt=""
+              width={32}
+              height={32}
+              class="preview-image"
+              original
+            />
+          {:else}
+            <span class="preview-emoji" aria-hidden="true">{added.source}</span>
+          {/if}
+          {i18n.t('composer.addedToMessage', { label: added.label })}
+        </span>
+      {:else if preview}
         <MediaImage
           source={preview.image.url}
           alt=""
@@ -1269,7 +1330,19 @@
     object-fit: contain;
   }
 
+  .preview-added {
+    align-items: center;
+    display: flex;
+    gap: var(--space-300);
+    min-width: 0;
+  }
+
+  .preview-emoji {
+    font-size: var(--font-size-subheading);
+  }
+
   .preview code,
+  .preview-added,
   .preview-pack,
   .preview-hint {
     overflow: hidden;
@@ -1290,5 +1363,9 @@
 
   .board :global(.resize-handle) {
     border-radius: 10px;
+  }
+
+  .board :global(.resize-handle.vertical) {
+    top: 0;
   }
 </style>

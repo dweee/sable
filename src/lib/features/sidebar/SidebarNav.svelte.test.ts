@@ -1,7 +1,7 @@
 import type { RoomPermissionsView } from '#src/generated/protocol';
 // @vitest-environment happy-dom
 
-import { render, screen, within } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 
@@ -74,6 +74,7 @@ function space(roomId = '!space:example.org', name = 'Space'): RoomListItemView 
     name,
     topic: null,
     topic_html: null,
+    topic_preview: null,
     avatar_url: null,
     is_direct: false,
     direct_targets: [],
@@ -189,7 +190,7 @@ function railOrder(names: readonly string[]): (string | null)[] {
 }
 
 test.each([false, true])(
-  'updates the room banner after sidebar navigation (mobile: %s)',
+  'updates the room banner after sidebar navigation and leaves the space banner to a lobby beside it (mobile: %s)',
   async (mobile) => {
     const child: RoomListItemView = { ...space('!child:example.org', 'Child'), room_kind: 'text' };
     const { client } = fixtureCore([space(), child]);
@@ -224,9 +225,15 @@ test.each([false, true])(
 
     visit('/space/!space:example.org/lobby', { spaceId: '!space:example.org' });
     navigated();
-    expect(
-      await screen.findByRole('button', { name: 'common.viewBanner:Space' })
-    ).toBeInTheDocument();
+    if (mobile) {
+      expect(
+        await screen.findByRole('button', { name: 'common.viewBanner:Space' })
+      ).toBeInTheDocument();
+    } else {
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: /^common\.viewBanner:/ })).toBeNull();
+      });
+    }
   }
 );
 
@@ -338,7 +345,7 @@ test('adds an incoming unread DM to the navbar and removes it when read', async 
         sectionView('direct', {
           rooms: [room.room_id],
           unread_rooms: [room.room_id],
-          unread: { unread: 1, notifying: 1, highlight: 0, marked: false },
+          unread: { unread: 1, notifying: 1, highlight: 0, marked: false, partial: false },
         }),
       ],
       { badges: [badgeView(room.room_id, { unread: 1, notifying: 1 })] }
@@ -437,7 +444,7 @@ test('a muted direct chat marked unread by hand still reaches the navbar', async
         sectionView('direct', {
           rooms: [room.room_id],
           unread_rooms: [room.room_id],
-          unread: { unread: 0, notifying: 0, highlight: 0, marked: true },
+          unread: { unread: 0, notifying: 0, highlight: 0, marked: true, partial: false },
         }),
       ],
       { badges: [badgeView(room.room_id, { marked: true })] }
@@ -467,7 +474,7 @@ test('a muted room marked unread by hand still marks its section as unread', asy
       sectionView('unspaced', {
         rooms: [room.room_id],
         unread_rooms: [room.room_id],
-        unread: { unread: 0, notifying: 0, highlight: 0, marked: true },
+        unread: { unread: 0, notifying: 0, highlight: 0, marked: true, partial: false },
       }),
     ])
   );
@@ -498,7 +505,7 @@ test('a section totals its notifying rooms in green', async () => {
       sectionView('unspaced', {
         rooms: [room.room_id],
         unread_rooms: [room.room_id],
-        unread: { unread: 4, notifying: 4, highlight: 0, marked: false },
+        unread: { unread: 4, notifying: 4, highlight: 0, marked: false, partial: false },
       }),
     ])
   );

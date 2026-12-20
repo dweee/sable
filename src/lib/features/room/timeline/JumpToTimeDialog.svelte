@@ -61,7 +61,10 @@
   }
 
   async function jump(): Promise<void> {
-    const at = value === '' ? Number.NaN : new Date(value).getTime();
+    await jumpTo(value === '' ? Number.NaN : new Date(value).getTime());
+  }
+
+  async function jumpTo(at: number): Promise<void> {
     if (Number.isNaN(at) || searching) return;
 
     searching = true;
@@ -107,22 +110,38 @@
         variant="secondary"
         onclick={() => {
           setDay(0);
-        }}>{i18n.t('common.today')}</Button
+        }}
       >
+        {i18n.t('common.today')}
+      </Button>
       <Button
         size="small"
         variant="secondary"
         onclick={() => {
           setDay(1);
-        }}>{i18n.t('common.yesterday')}</Button
+        }}
       >
+        {i18n.t('common.yesterday')}
+      </Button>
       <Button
         size="small"
         variant="secondary"
         onclick={() => {
           setDay(7);
-        }}>{i18n.t('room.jumpLastWeek')}</Button
+        }}
       >
+        {i18n.t('room.jumpLastWeek')}
+      </Button>
+      <Button
+        size="small"
+        variant="secondary"
+        disabled={searching}
+        onclick={() => {
+          void jumpTo(0);
+        }}
+      >
+        {i18n.t('room.jumpBeginning')}
+      </Button>
     </div>
 
     {#if outcome === 'missing'}
@@ -136,8 +155,10 @@
         variant="ghost"
         onclick={() => {
           onOpenChange(false);
-        }}>{i18n.t('common.cancel')}</Button
+        }}
       >
+        {i18n.t('common.cancel')}
+      </Button>
       <Button type="submit" loading={searching}>{i18n.t('room.jumpSubmit')}</Button>
     </DialogActions>
   </div>

@@ -28,6 +28,7 @@ use crate::preview;
 use crate::protocol::{CoreEvent, InboxItemView, PreviewEmote, RpcCode, RpcError};
 use crate::push_rules;
 use crate::session::Session;
+use crate::thread_sidebar_view::ThreadSidebarSignal;
 
 const SCHEMA: u32 = 1;
 const KEY: &[u8] = b"sable.inbox.notifications";
@@ -646,6 +647,7 @@ impl Core {
         }
         if crate::calls::is_call_event_type(raw)
             || crate::calls::is_call_membership_event_type(raw)
+            || !notifications::is_alertable_kind(&event)
             || !(notifications::notifies(actions)
                 || is_dm_message(&event) && dm_notifies(room).await)
             || event.sender() == room.own_user_id()
@@ -751,9 +753,8 @@ impl SignedIn {
     }
 
     /// A redaction arrives as its own event naming the one it deletes, which leaves the inbox.
-    pub(crate) fn watch_inbox_redactions(&self, generation: u64) {
-        let client = self.client();
-        let handle = client.add_event_handler({
+    pub(crate) fn watch_inbox_redactions(&self) {
+        self.on_event({
             let session = self.clone();
             move |event: SyncRoomRedactionEvent, room: Room| {
                 let session = session.clone();
@@ -764,12 +765,11 @@ impl SignedIn {
                     let rules = room.clone_info().room_version_rules_or_default();
                     let redacts = event.redacts(&rules.redaction).to_owned();
                     session
-                        .record_live_update(InboxUpdate::Redacted(redacts), generation)
+                        .record_live_update(InboxUpdate::Redacted(redacts))
                         .await;
                 }
             }
         });
-        self.track_session_handler(client, handle);
     }
 
     async fn stored_inbox(&self) -> Result<Stored, RpcError> {
@@ -811,22 +811,20 @@ impl SignedIn {
         room: &Room,
         raw: &Raw<AnySyncTimelineEvent>,
         actions: &[Action],
-        generation: u64,
     ) {
         if let Some(entry) = self.core().inbox_entry(room, raw, actions).await {
-            self.record_live_update(InboxUpdate::Notifies(entry), generation)
-                .await;
+            self.record_live_update(InboxUpdate::Notifies(entry)).await;
         }
     }
 
-    async fn record_live_update(&self, update: InboxUpdate, generation: u64) {
+    async fn record_live_update(&self, update: InboxUpdate) {
         match self
             .record_inbox(vec![update], BTreeMap::new(), BTreeMap::new())
             .await
         {
             Ok(changed) if changed > 0 => {
-                self.core()
-                    .emit_if_current(generation, CoreEvent::InboxChanged);
+                self.signal_thread_sidebar(ThreadSidebarSignal::Inbox);
+                self.emit_if_current(CoreEvent::InboxChanged);
             }
             Err(error) => warn!(?error, "recording an inbox notification failed"),
             _ => {}
@@ -838,7 +836,6 @@ impl SignedIn {
         room: &Room,
         event: &TimelineEvent,
         actions: &[Action],
-        generation: u64,
     ) {
         let Some(event_id) = event.event_id() else {
             return;
@@ -861,7 +858,7 @@ impl SignedIn {
             return;
         }
         if let Some(update) = self.core().inbox_update(room, event.raw(), actions).await {
-            self.record_live_update(update, generation).await;
+            self.record_live_update(update).await;
         }
     }
 
@@ -996,7 +993,7 @@ impl SignedIn {
         'rooms: for (room, mut scan) in candidates {
             if let Err(error) = crate::rooms::fill_own_member(&room).await {
                 warn!(room_id = %room.room_id(), "inbox memberships failed: {error}");
-                failure = Some(self.core().failed_with("inbox_memberships", &error));
+                failure = Some(self.core().rpc_error("inbox_memberships", &error));
                 continue;
             }
             loop {
@@ -1011,7 +1008,7 @@ impl SignedIn {
                     Ok(messages) => messages,
                     Err(error) => {
                         warn!(room_id = %room.room_id(), "inbox backfill failed: {error}");
-                        failure = Some(self.core().failed_with("inbox_backfill", &error));
+                        failure = Some(self.core().rpc_error("inbox_backfill", &error));
                         continue 'rooms;
                     }
                 };
@@ -1062,6 +1059,7 @@ impl SignedIn {
 
         let added = self.record_inbox(updates, cursors, unread_scans).await?;
         if added > 0 {
+            self.signal_thread_sidebar(ThreadSidebarSignal::Inbox);
             self.core().emit(CoreEvent::InboxChanged);
         }
         if added > 0 || failure.is_some() {

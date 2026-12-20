@@ -16,14 +16,18 @@ mod inline;
 mod links;
 mod source;
 
+use std::sync::LazyLock;
+
 use linkify::{LinkFinder, LinkKind};
+use regex_lite::Regex;
+use ruma_common::RoomAliasId;
 use serde::{Deserialize, Serialize};
 
 use self::blocks::Block;
 use self::inline::{
     Inline, Mark, Token, add_mark, delimiters_across, fold, formats, merged, sable_syntax,
 };
-use crate::text::{head, is_space, tail, trim};
+use crate::text::{head, is_space, span, tail, trim};
 
 /// The placeholder a client writes where a pill sits in the typed text.
 pub const PILL: char = '\u{FFFC}';
@@ -240,22 +244,55 @@ fn bare_href(address: &str, kind: &LinkKind) -> Option<String> {
     known.then(|| format!("http://{address}"))
 }
 
-/// A topic is plain text, so only the bare addresses in it become links.
+#[expect(
+    clippy::expect_used,
+    reason = "a literal pattern, compiled by every topic test"
+)]
+static ROOM_ALIAS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[\s(])(#[^\s:#]+:[A-Za-z0-9.\-]+(?::\d+)?)")
+        .expect("the room alias pattern is valid")
+});
+
+fn room_aliases(text: &str) -> Vec<(usize, usize, String)> {
+    ROOM_ALIAS
+        .captures_iter(text)
+        .filter_map(|captures| {
+            let found = captures.get(1)?;
+            let alias = found.as_str().trim_end_matches(['.', ',']);
+            let uri = RoomAliasId::parse(alias).ok()?.matrix_uri(false);
+            Some((found.start(), found.start() + alias.len(), uri.to_string()))
+        })
+        .collect()
+}
+
+/// A topic is plain text, so only the bare addresses and room aliases in it become links.
 fn topic_inlines(nodes: Vec<Inline>) -> Vec<Inline> {
     let mut finder = LinkFinder::new();
     finder.url_must_have_scheme(false);
     let mut out = Vec::with_capacity(nodes.len());
+    let push_addresses = |text: &str, marks: &Vec<Mark>, out: &mut Vec<Inline>| {
+        for piece in finder.spans(text) {
+            let href = piece
+                .kind()
+                .and_then(|kind| bare_href(piece.as_str(), kind));
+            let marks =
+                href.map_or_else(|| marks.clone(), |href| add_mark(marks, Mark::Link(href)));
+            out.push(Inline::Text(piece.as_str().to_owned(), marks));
+        }
+    };
     for node in nodes {
         match node {
             Inline::Text(text, marks) => {
-                for piece in finder.spans(&text) {
-                    let href = piece
-                        .kind()
-                        .and_then(|kind| bare_href(piece.as_str(), kind));
-                    let marks = href
-                        .map_or_else(|| marks.clone(), |href| add_mark(&marks, Mark::Link(href)));
-                    out.push(Inline::Text(piece.as_str().to_owned(), marks));
+                let mut offset = 0;
+                for (start, end, href) in room_aliases(&text) {
+                    push_addresses(span(&text, offset, start), &marks, &mut out);
+                    out.push(Inline::Text(
+                        span(&text, start, end).to_owned(),
+                        add_mark(&marks, Mark::Link(href)),
+                    ));
+                    offset = end;
                 }
+                push_addresses(tail(&text, offset), &marks, &mut out);
             }
             other => out.push(other),
         }
@@ -357,6 +394,7 @@ pub fn markdown_to_content(
     markdown: &str,
     pills: &[ComposerPill],
     link_host: Option<&str>,
+    convert_matrix_links: bool,
 ) -> ComposerContent {
     let typed = line_feeds(markdown);
     let body =
@@ -374,8 +412,18 @@ pub fn markdown_to_content(
     let linked = parse(&typed_source(&typed), pills);
     let mentions = mentions(&typed, pills, &linked);
 
-    let plain = plain_text(&linked).is_some_and(|text| text == body) && !receiver_formats(&body);
-    let formatted_body = (!plain).then(|| html::html(&linked, pills, receiver_formats, link_host));
+    let plain = plain_text(&linked).is_some_and(|text| text == body)
+        && !receiver_formats(&body)
+        && !(convert_matrix_links && html::has_bare_matrix_link(&body, link_host));
+    let formatted_body = (!plain).then(|| {
+        html::html(
+            &linked,
+            pills,
+            receiver_formats,
+            link_host,
+            convert_matrix_links,
+        )
+    });
     let body = match formatted_body.as_deref() {
         Some(formatted) if formatted.contains("data-mx-spoiler") => {
             crate::html::preview_body(&body, Some(formatted))
@@ -403,6 +451,7 @@ pub fn topic_to_html(topic: &str) -> String {
         &[],
         receiver_formats,
         None,
+        true,
     )
 }
 

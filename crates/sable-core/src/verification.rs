@@ -19,6 +19,7 @@ use matrix_sdk::executor::spawn;
 use matrix_sdk::ruma::api::client::uiaa::{AuthData, AuthType, Password, UserIdentifier};
 use matrix_sdk::ruma::events::GlobalAccountDataEventType;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
+use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
 use matrix_sdk::ruma::events::secret_storage::default_key::SecretStorageDefaultKeyEventContent;
@@ -152,8 +153,7 @@ impl SignedIn {
     /// Self-verification travels to-device, verifying someone else as a DM
     /// message, so both need a handler or one direction never prompts.
     pub(crate) fn watch_incoming_verifications(&self) {
-        let client = self.client();
-        let handle = client.add_event_handler({
+        self.on_event({
             let core = self.clone();
             move |event: ToDeviceKeyVerificationRequestEvent, client: matrix_sdk::Client| {
                 let core = core.clone();
@@ -179,9 +179,8 @@ impl SignedIn {
                 }
             }
         });
-        self.track_session_handler(client, handle);
 
-        let handle = client.add_event_handler({
+        self.on_event({
             let core = self.clone();
             move |event: OriginalSyncRoomMessageEvent, client: matrix_sdk::Client| {
                 let core = core.clone();
@@ -201,7 +200,6 @@ impl SignedIn {
                 }
             }
         });
-        self.track_session_handler(client, handle);
     }
 
     fn receive_verification_request(&self, request: VerificationRequest) {
@@ -287,7 +285,9 @@ impl SignedIn {
                         let view = request_view(&request, &other);
                         let done = matches!(
                             view,
-                            VerificationView::Done | VerificationView::Cancelled { .. }
+                            VerificationView::Done
+                                | VerificationView::Cancelled { .. }
+                                | VerificationView::AcceptedElsewhere
                         );
                         if current_sas.load(Ordering::SeqCst) == 0 {
                             core.core().emit_verification(&user_id, &flow_id, view);
@@ -531,6 +531,11 @@ fn request_view(
             initiated_by_us: false,
         },
         VerificationRequestState::Done => VerificationView::Done,
+        VerificationRequestState::Cancelled(info)
+            if *info.cancel_code() == CancelCode::Accepted =>
+        {
+            VerificationView::AcceptedElsewhere
+        }
         VerificationRequestState::Cancelled(info) => VerificationView::Cancelled {
             reason: info.reason().to_owned(),
         },
@@ -597,6 +602,7 @@ const fn verification_phase(state: &VerificationView) -> &'static str {
         VerificationView::Confirmed => "confirmed",
         VerificationView::Done => "done",
         VerificationView::Cancelled { .. } => "cancelled",
+        VerificationView::AcceptedElsewhere => "accepted_elsewhere",
     }
 }
 

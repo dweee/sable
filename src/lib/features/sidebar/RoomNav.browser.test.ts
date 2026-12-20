@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
@@ -111,6 +111,14 @@ test('collapsed room rows keep their unread badges inside the row', async () => 
     return !wrap || box.left < wrap.left || box.right > wrap.right || box.top < wrap.top;
   });
   expect(outside).toHaveLength(0);
+  await expectNoA11yViolations(document.body, { disableRules: ICONS_HIDDEN_BY_LAYOUT });
+});
+
+test('an empty room list has no accessibility violations', async () => {
+  roomsFixture.rooms = [];
+  await mountNav();
+
+  await expect.poll(() => document.querySelector('.empty-rooms')).not.toBeNull();
   await expectNoA11yViolations(document.body, { disableRules: ICONS_HIDDEN_BY_LAYOUT });
 });
 
@@ -378,6 +386,9 @@ test('navigating to a room far down the list scrolls it into view', async () => 
 test('a collapsed sidebar sorts from its header menu', async () => {
   const { preferences, setPreference } = await import('#lib/settings/preferences.svelte.js');
   setPreference('roomSort', 'recent');
+  onTestFinished(() => {
+    setPreference('roomSort', 'recent');
+  });
   roomsFixture.rooms = [roomView({ room_id: '!a:example.org', name: 'Alpha' })];
   await mountNav({ collapsed: true, width: 50 });
   await expect
@@ -391,5 +402,4 @@ test('a collapsed sidebar sorts from its header menu', async () => {
   await userEvent.click(page.getByText('A to Z'));
 
   expect(preferences.roomSort).toBe('name-asc');
-  setPreference('roomSort', 'recent');
 });

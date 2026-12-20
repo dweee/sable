@@ -33,6 +33,10 @@ export type ThemeMode = 'system' | 'dark' | 'light';
 export type ShowRoomIcon = 'always' | 'sometimes' | 'collapsed' | 'never';
 export type MessagePreviews = 'off' | 'direct' | 'rooms' | 'all';
 export type SearchIndexLimit = '128' | '256' | '512' | '1024' | '2048' | '4096';
+export const STREAMER_NOTIFICATIONS = ['hide', 'suppress'] as const;
+export type StreamerNotifications = (typeof STREAMER_NOTIFICATIONS)[number];
+export const APP_LOCK_GRACE = ['immediate', '1m', '5m', '15m'] as const;
+export type AppLockGrace = (typeof APP_LOCK_GRACE)[number];
 export type PersonaPickerSortOrder = 'manual' | 'alphabetical-asc' | 'alphabetical-desc' | 'recent';
 
 export const SEARCH_INDEX_LIMITS: readonly SearchIndexLimit[] = [
@@ -96,7 +100,7 @@ export const MESSAGE_GESTURE_ACTIONS = [
 export type MessageGestureAction = (typeof MESSAGE_GESTURE_ACTIONS)[number];
 export const MESSAGE_SWIPE_ACTIONS = [...MESSAGE_GESTURE_ACTIONS, 'members'] as const;
 export type MessageSwipeAction = (typeof MESSAGE_SWIPE_ACTIONS)[number];
-export const CALL_MODES = ['auto', 'legacy', 'compatibility', 'matrix_2'] as const;
+export const CALL_MODES = ['auto', 'compatibility', 'matrix_2'] as const;
 export type CallModePreference = (typeof CALL_MODES)[number];
 export const CALL_INPUT_MODES = ['voice-activity', 'push-to-talk'] as const;
 export type CallInputMode = (typeof CALL_INPUT_MODES)[number];
@@ -127,6 +131,8 @@ export const WEBRTC_IP_POLICIES = [
   'default_public_interface_only',
   'disable_non_proxied_udp',
 ] as const;
+export const NOTIFICATION_CHIMES = ['default', 'none', 'custom'] as const;
+export type NotificationChime = (typeof NOTIFICATION_CHIMES)[number];
 export const INPUT_MODES = ['auto', 'touch', 'mouse'] as const;
 export const PUSH_INACTIVE_TIMEOUTS = ['off', '1', '5', '10', '15', '30'] as const;
 export type PushInactiveTimeout = (typeof PUSH_INACTIVE_TIMEOUTS)[number];
@@ -314,6 +320,7 @@ const SETTINGS = {
   underlineLinks: toggle(true, { account: true }),
   renderRoomColors: toggle(true, { account: true }),
   renderProfileColors: toggle(true, { account: true }),
+  nameColorsEverywhere: toggle(false, { account: true }),
   reducedMotion: toggle(prefersReducedMotion(), { account: true, device: true }),
   pageZoom: range(0.75, 1.5, 1, { account: true, device: true }),
   textScale: range(0.75, 1.5, 1, { account: true, device: true }),
@@ -448,6 +455,7 @@ const SETTINGS = {
   composerSpellcheck: toggle(true, { account: true, device: true }),
   composerAutocapitalize: toggle(true, { account: true, device: true }),
   emoticonToEmoji: toggle(false, { account: true }),
+  keepEmojiSheetOpen: toggle(true, { account: true }),
   composerGifButton: toggle(true, { account: true }),
   composerStickerButton: toggle(true, { account: true }),
   composerEmoteButton: toggle(true, { account: true }),
@@ -457,6 +465,8 @@ const SETTINGS = {
   }),
   sendAttachmentAsCaption: toggle(true, { account: true }),
   sendAttachmentsAsGallery: toggle(false, { account: true }),
+  confirmExternalLinks: toggle(false),
+  trustedLinkDomains: text(''),
   imageMetadata: choice<ImageMetadata>(['location', 'all', 'keep'], 'location'),
   matrixLinkSelector: choice<MatrixLinkSelector>(['sable', 'matrix', 'custom'], 'sable', {
     account: true,
@@ -485,6 +495,15 @@ const SETTINGS = {
   sendTypingNotifications: toggle(true, { account: true, perAccount: true }),
   sendReadReceipts: toggle(true, { account: true, perAccount: true }),
   sendPresence: toggle(true, { account: true, perAccount: true }),
+  streamerMode: toggle(false, { device: true }),
+  streamerModeAuto: toggle(true, { device: true }),
+  streamerHidePersonalInfo: toggle(true, { device: true }),
+  streamerNotifications: choice<StreamerNotifications>(STREAMER_NOTIFICATIONS, 'hide', {
+    device: true,
+  }),
+  streamerMuteSounds: toggle(true, { device: true }),
+  appLock: toggle(false, { device: true }),
+  appLockGrace: choice<AppLockGrace>(APP_LOCK_GRACE, 'immediate', { device: true }),
   blurMedia: toggle(false, { account: true }),
   blurAvatars: toggle(false, { account: true }),
   blurEmotes: toggle(false, { account: true }),
@@ -526,6 +545,7 @@ const SETTINGS = {
     account: true,
   }),
   notificationSounds: toggle(true, { device: true }),
+  notificationChime: choice<NotificationChime>(NOTIFICATION_CHIMES, 'default', { device: true }),
   notifyOnce: toggle(true, { account: true }),
   pushInactiveTimeout: choice(PUSH_INACTIVE_TIMEOUTS, '1'),
   backgroundNotificationSounds: toggle(true, { device: true }),
@@ -582,6 +602,7 @@ const SETTINGS = {
   soundsScreenshareStopVolume: range(0, 2.0, 1, { device: true }),
   soundsCallJoinVolume: range(0, 2.0, 1, { device: true }),
   soundsCallLeaveVolume: range(0, 2.0, 1, { device: true }),
+  soundsCallReactionVolume: range(0, 2.0, 1, { device: true }),
   soundsIncomingCallVolume: range(0, 2.0, 1, { device: true }),
   soundsOutgoingCallVolume: range(0, 2.0, 1, { device: true }),
 
@@ -695,9 +716,6 @@ export function sanitize(stored: Record<string, unknown>, base: Preferences): Pr
   for (const key of PREFERENCE_KEYS) {
     let value = key === 'enterForNewline' ? legacyEnterKey(stored[key]) : stored[key];
     if (key === 'mediaAutoLoad' && typeof value === 'boolean') value = value ? 'on' : 'off';
-    if (key === 'callMode' && value === undefined && stored.forceLegacyCalls === true) {
-      value = 'legacy';
-    }
     const setting = SETTINGS[key];
     switch (setting.type) {
       case 'enum':

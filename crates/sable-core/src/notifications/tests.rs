@@ -1104,9 +1104,9 @@ async fn read_rooms_asks_only_for_the_rooms_still_shown() {
         .and(body_json(json!({
             "conn_id": "read-rooms",
             "room_subscriptions": {
-                "!read:example.org": {"timeline_limit": 1},
-                "!unread:example.org": {"timeline_limit": 1},
-                "!left:example.org": {"timeline_limit": 1},
+                "!read:example.org": {"timeline_limit": 1, "required_state": [["m.room.create", ""]]},
+                "!unread:example.org": {"timeline_limit": 1, "required_state": [["m.room.create", ""]]},
+                "!left:example.org": {"timeline_limit": 1, "required_state": [["m.room.create", ""]]},
             },
             "extensions": {"receipts": {"enabled": true, "rooms": ["*"]}},
         })))
@@ -1469,6 +1469,14 @@ async fn a_group_is_named_as_in_the_room_list() {
     assert_eq!(media.room_name, expected);
 
     remove_data_dir(&fixture.data_dir).await;
+}
+
+#[test]
+fn a_custom_emoji_shows_its_shortcode_and_the_quoted_reply_is_dropped() {
+    let content = json!({"msgtype": "m.text", "body": "> <@a:x> q\n\nhi :blob:",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "<mx-reply><blockquote>q</blockquote></mx-reply>hi <img data-mx-emoticon src=\"mxc://example.org/blob\" alt=\":blob:\">"});
+    assert_eq!(super::push_preview(&content).as_deref(), Some("hi :blob:"));
 }
 
 #[tokio::test]

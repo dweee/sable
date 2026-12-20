@@ -4,6 +4,7 @@ import type { CoreEvent } from '#src/generated/protocol';
 import type { CoreClient } from '#lib/core/client.svelte.js';
 import { preferences, setPreference } from '#lib/settings/preferences.svelte.js';
 import { type CallInputMode } from '#lib/settings/definitions.js';
+import { REACTION_ACTIVE_TIME_MS } from './call-reactions';
 
 const screenAudio = vi.hoisted(() => ({ supported: vi.fn(() => false) }));
 vi.mock('#lib/platform/screen-audio.js', async (original) => ({
@@ -31,6 +32,10 @@ vi.mock('#lib/features/notifications/sound.js', async (original) => {
     playSound: (...args: Parameters<typeof actual.playSound>) => {
       sounds.played.push(args[0]);
       return actual.playSound(...args);
+    },
+    playReactionClip: (url: string) => {
+      sounds.played.push(url);
+      return Promise.resolve();
     },
   };
 });
@@ -75,6 +80,7 @@ type Harness = {
   leaveCall: ReturnType<typeof vi.fn>;
   setCallScreenSharing: ReturnType<typeof vi.fn>;
   setCallDeafened: ReturnType<typeof vi.fn>;
+  ownKeyInUse: ReturnType<typeof vi.fn>;
 };
 
 function harness(
@@ -133,7 +139,7 @@ function harness(
       jwt: 'jwt',
       identity: '@kris:example.org:LAPTOP',
       encrypt_media: options.encryptMedia ?? false,
-      mode: 'legacy',
+      mode: 'compatibility',
       mode_reason: 'fresh',
       sticky_available: false,
       peer_modes: [],
@@ -145,6 +151,7 @@ function harness(
   const leaveCall = vi.fn(() => Promise.resolve());
   const setCallScreenSharing = vi.fn(() => Promise.resolve());
   const setCallDeafened = vi.fn(() => Promise.resolve());
+  const ownKeyInUse = vi.fn(() => Promise.resolve());
 
   const client = {
     rpc: {
@@ -153,6 +160,7 @@ function harness(
         leave: leaveCall,
         setScreenSharing: setCallScreenSharing,
         setDeafened: setCallDeafened,
+        ownKeyInUse,
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -179,14 +187,15 @@ function harness(
     leaveCall,
     setCallScreenSharing,
     setCallDeafened,
+    ownKeyInUse,
   };
 }
 
-const ownKey = (session = 7): CoreEvent => ({
+const ownKey = (session = 7, keyIndex = 0): CoreEvent => ({
   type: 'call_encryption_key',
   session,
   identity: '@kris:example.org:LAPTOP',
-  key_index: 0,
+  key_index: keyIndex,
   key: 'AAAAAAAAAAAAAAAAAAAAAA==',
   own: true,
   backend_id: null,
@@ -205,6 +214,7 @@ beforeEach(() => {
 
 afterEach(() => {
   nativeCalls.on = false;
+  screenAudio.supported.mockReturnValue(false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   sentry.captureException.mockClear();
@@ -491,8 +501,8 @@ test('confirming a switch leaves the current call and joins the other one', asyn
   expect(session.roomId).toBe('!third:example.org');
 });
 
-test('an encrypted call holds until its own key arrives', async () => {
-  const { client, transport, emit } = harness({ encryptMedia: true });
+test('the core is told which of its own keys the media is encrypted with', async () => {
+  const { client, transport, emit, ownKeyInUse } = harness({ encryptMedia: true });
   const session = new CallSession(client, {
     createTransport: () => transport,
     e2eeSupported: () => true,
@@ -502,13 +512,15 @@ test('an encrypted call holds until its own key arrives', async () => {
   await vi.waitFor(() => {
     expect(session.lifecycle).toBe('joining');
   });
-  expect(transport.connect).not.toHaveBeenCalled();
-
   emit(ownKey());
   await joining;
 
-  expect(session.mediaReady).toBe(true);
-  expect(session.lifecycle).toBe('active');
+  expect(ownKeyInUse).toHaveBeenCalledWith({ session: 7, key_index: 0 });
+
+  emit(ownKey(7, 1));
+  await vi.waitFor(() => {
+    expect(ownKeyInUse).toHaveBeenLastCalledWith({ session: 7, key_index: 1 });
+  });
 });
 
 test('a key emitted during the join is not lost', async () => {
@@ -538,6 +550,7 @@ test('a key emitted during the join is not lost', async () => {
           });
         }),
         leave: vi.fn(() => Promise.resolve()),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -673,6 +686,7 @@ test('a key arriving while the transport is still being built is not lost', asyn
           })
         ),
         leave: vi.fn(() => Promise.resolve()),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -762,6 +776,7 @@ function livekitHarness() {
           })
         ),
         leave: vi.fn(() => Promise.resolve()),
+        ownKeyInUse: vi.fn(() => Promise.resolve()),
       },
     },
     subscribeEvents: (listener: (event: CoreEvent) => void) => {
@@ -889,6 +904,21 @@ test('a fatal signaling event cancels the current attempt before media starts', 
   });
   expect(h.transport.disconnect).toHaveBeenCalledOnce();
   expect(h.leaveCall).not.toHaveBeenCalled();
+});
+
+test('a call whose slot closed ends without a failure', async () => {
+  const h = harness();
+  const session = new CallSession(h.client, { createTransport: () => h.transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  expect(session.lifecycle).toBe('active');
+  h.emit({ type: 'call_ended', session: 7 });
+  await vi.waitFor(() => {
+    expect(session.lifecycle).toBe('idle');
+  });
+  expect(session.failure).toBeNull();
+  expect(h.transport.disconnect).toHaveBeenCalledOnce();
+  expect(h.leaveCall).not.toHaveBeenCalled();
+  expect(sentry.captureException).not.toHaveBeenCalled();
 });
 
 test('canceling while transport connect is pending never activates the stale attempt', async () => {
@@ -1530,7 +1560,6 @@ test('the screen sound picker precedes the screen share when sound can be captur
 
   await session.shareScreenWith({ kind: 'none' });
   expect(setEnabled).toHaveBeenLastCalledWith(true, { kind: 'none' });
-  screenAudio.supported.mockReturnValue(false);
 });
 
 test.each([
@@ -1615,7 +1644,6 @@ test('leaving closes the screen sound picker', async () => {
   await session.join('!room:example.org', { microphone: true, camera: false });
   screenAudio.supported.mockReturnValue(true);
   await session.toggleScreenShare();
-  screenAudio.supported.mockReturnValue(false);
 
   await session.leave();
 
@@ -1763,4 +1791,57 @@ test('a non-fatal signaling error stays a breadcrumb', async () => {
 
   expect(session.lifecycle).toBe('active');
   expect(sentry.captureException).not.toHaveBeenCalled();
+});
+
+test('shows one reaction per member for its active time and plays its own or bundled sound', async () => {
+  const { client, transport, emit } = harness();
+  const session = new CallSession(client, { createTransport: () => transport });
+  await session.join('!room:example.org', { microphone: true, camera: false });
+  emit({
+    type: 'call_members',
+    session: 7,
+    members: [
+      {
+        user_id: '@bob:example.org',
+        device_id: 'B',
+        identity: '@bob:example.org:B',
+        backend_id: null,
+        joined_ts: 0,
+        screen_sharing: false,
+        deafened: false,
+        unverified_device: false,
+      },
+    ],
+  });
+  const reaction = (emoji: string, name: string, device = 'B', sound: string | null = null) => {
+    emit({
+      type: 'call_reaction',
+      session: 7,
+      user_id: '@bob:example.org',
+      device_id: device,
+      emoji,
+      name,
+      sound,
+    });
+  };
+  sounds.played.length = 0;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    reaction('🐶', 'dog');
+    reaction('🐱', 'cat');
+    reaction('👍', 'thumbsup', 'OTHER');
+    expect([...session.reactions]).toEqual([['@bob:example.org:B', '🐶']]);
+    expect(sounds.played).toEqual(['reaction_dog']);
+
+    vi.advanceTimersByTime(REACTION_ACTIVE_TIME_MS);
+    expect(session.reactions.size).toBe(0);
+    reaction('👍', 'thumbsup');
+    expect(sounds.played).toEqual(['reaction_dog', 'reaction_generic']);
+
+    vi.advanceTimersByTime(REACTION_ACTIVE_TIME_MS);
+    reaction('📯', 'horn', 'B', 'mxc://example.org/horn');
+    expect(sounds.played).toEqual(['reaction_dog', 'reaction_generic', 'mxc://example.org/horn']);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -79,8 +79,6 @@
     "pinsUnreadable": "Не удалось загрузить это сообщение.",
     "pinDenied": "У вас нет прав на закрепление сообщений в этой комнате.",
     "menuMarkUnread": "Пометить как непрочитанное",
-    "inviteConvertBody": "Это личное сообщение. Приглашение превратит его в группу, и это действие нельзя отменить.",
-    "inviteConvertConfirm": "Преобразовать и пригласить",
     "jumpSubmit": "Перейти",
     "jumpMissing": "В этот момент или позже ничего не отправлялось.",
     "inviteSendFailed": "Не удалось отправить приглашение.",
@@ -1146,7 +1144,6 @@
     "captionPositionBelow": "Снизу",
     "captionPositionInline": "Рядом",
     "captionPositionHidden": "Скрыто",
-    "doubleTapReact": "Двойное нажатие для реакции",
     "showRoleTooltip": "Название роли при наведении",
     "hideTypingIndicators": "Скрыть индикаторы набора текста",
     "groupMembersByPresence": "Группировать участников по статусу сети",
@@ -1226,7 +1223,6 @@
     "dearrowThumbnailRandom": "Случайная",
     "notificationBadges": "Бейджи в списке комнат",
     "notificationEdits": "Редактирование сообщений",
-    "callModeLegacy": "Устаревший",
     "callCompatMissing": "Отсутствует",
     "notificationReactions": "Реакции",
     "mentions": "Упоминания",
@@ -2531,9 +2527,6 @@
         "description": "Найти и отправить GIF",
         "usage": "/gif [запрос]"
       },
-      "bugreport": {
-        "description": "Открыть форму сообщения об ошибке"
-      },
       "hug": {
         "usage": "/hug [@пользователь:сервер]",
         "description": "Обнять"
@@ -3064,7 +3057,6 @@
     "debugReasons": {
       "requested": "Запрошено в настройках",
       "sticky_only": "Можно отправлять только липкие события",
-      "legacy_peer": "В звонке есть пир с устаревшим режимом",
       "fresh": "Новый звонок",
       "sticky_peer": "В звонке есть пир с Matrix 2.0"
     },
@@ -3173,7 +3165,6 @@
     "debugBackends": "Бэкенды",
     "debugEncrypted": "Зашифровано",
     "debugModes": {
-      "legacy": "Устаревший (старейший участник)",
       "compatibility": "Совместимость (multi-SFU)",
       "matrix_2": "Matrix 2.0 (липкие события MSC4354)"
     },

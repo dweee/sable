@@ -3,7 +3,6 @@
   import { onDestroy, untrack } from 'svelte';
 
   import { useCoreClient } from '#lib/core/context.js';
-  import { UserProfile } from '#lib/profile/user-profile.svelte.js';
   import Avatar from '#lib/ui/primitives/Avatar.svelte';
   import { useSenderColors } from '#lib/features/room/members/members.js';
   import SenderName from '#lib/features/room/members/SenderName.svelte';
@@ -17,8 +16,11 @@
   import { formatMessageTimestamp } from '#lib/ui/date-time.js';
   import { i18n } from '#lib/i18n.js';
   import { toasts } from '#lib/ui/toasts.svelte.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import { LongPress, touchContextMenu } from '#lib/ui/long-press.svelte.js';
   import { opensFrom } from '#lib/features/room/messages/message-preview.js';
+  import { linkActions } from '#lib/features/room/messages/link-actions.js';
+  import { previewableLinks } from '#lib/features/room/media/link-preview.js';
   import { replyPreviewBody } from '#lib/features/room/messages/reply-preview.js';
   import {
     hasRoomMediaPreviews,
@@ -58,15 +60,16 @@
   const scope = useRoomScopes().acquire(untrack(() => roomId));
   onDestroy(scope.release);
   const colorsFor = useSenderColors();
-  const profile = new UserProfile(useCoreClient(), () => thread.sender);
+  const core = useCoreClient();
+  let profile = $derived(core.profile(thread.sender));
   const sender = new MessageSender(() => ({
     item: thread.item,
     members: [],
-    profile: profile.current,
+    profile: profile,
     cosmetics: scope.cosmetics.for(thread.sender),
   }));
   let senderColors = $derived(
-    colorsFor(thread.sender, profile.current, {
+    colorsFor(thread.sender, profile, {
       persona: sender.persona,
       isOwn: thread.isOwn,
       cosmetics: scope.cosmetics.for(thread.sender),
@@ -92,6 +95,7 @@
       ? i18n.t('forum.vote_one', { count: thread.votes })
       : i18n.t('forum.vote_other', { count: thread.votes })
   );
+  let showVoteCount = $derived(thread.votes !== 1 || preferences.showSingleReactionCount);
   let activityTime = $derived(formatMessageTimestamp(thread.lastActivityAt));
   let accessibleLabel = $derived.by(() => {
     const values = {
@@ -102,7 +106,9 @@
     };
     return thread.unread ? i18n.t('forum.threadUnread', values) : i18n.t('forum.thread', values);
   });
+  let links = $derived(thread.html ? previewableLinks(thread.html) : []);
   let actions = $derived({
+    ...(links.length === 1 ? linkActions(links[0]) : {}),
     roomId,
     onReact: onReact ? (key: string) => onReact(thread.eventId, key) : undefined,
     onOpenThread: () => onOpen(thread.eventId),
@@ -200,10 +206,12 @@
               onclick={() => onReact(thread.eventId, thread.ownVote ?? VOTE)}
             >
               {VOTE}
-              {thread.votes}
+              {#if showVoteCount}{thread.votes}{/if}
             </button>
           {:else if thread.votes > 0}
-            <span class="forum-thread-votes">{VOTE} {thread.votes}</span>
+            <span class="forum-thread-votes">
+              {showVoteCount ? `${VOTE} ${thread.votes}` : VOTE}
+            </span>
           {/if}
           <button
             type="button"
@@ -327,16 +335,16 @@
   }
 
   .forum-thread-title {
-    font-size: var(--font-size-subheading);
-    font-weight: var(--font-weight-500);
+    color: var(--surface-on-container);
+    font-size: var(--font-size-heading);
+    font-weight: var(--font-weight-600);
     -webkit-line-clamp: 2;
     line-clamp: 2;
     line-height: var(--line-height-heading);
   }
 
   .forum-thread-card.unread .forum-thread-title {
-    color: var(--surface-on-container);
-    font-weight: var(--font-weight-600);
+    font-weight: var(--font-weight-700);
   }
 
   .forum-thread-title :global(svg) {

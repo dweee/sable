@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.res.Configuration
+import android.location.Geocoder
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.Network
@@ -40,6 +41,7 @@ import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -59,6 +61,7 @@ class MainActivity : TauriActivity() {
   private external fun nativeInitSystemBars()
   private external fun nativeSentryConsent(enabled: Boolean)
   private external fun nativeNetworkChanged(available: Boolean, unmetered: Boolean)
+  private external fun nativeHangUpCalls()
   private external fun nativeProxyRelay(filesDir: String): String?
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var fullscreenClient: FullscreenChromeClient? = null
@@ -76,12 +79,27 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  // The page owns back, so the default handler must not stack its own goBack on top.
+  override val handleBackNavigation = false
+
+  private val webBackCallback = object : OnBackPressedCallback(true) {
+    override fun handleOnBackPressed() {
+      mainWebView?.evaluateJavascript(
+        "(typeof window.__sableAndroidBack === 'function' && window.__sableAndroidBack() === true)"
+      ) { consumed ->
+        if (consumed != "true") moveTaskToBack(true)
+      }
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // Before Tauri starts the core, which reads saved logins.
     Secrets.install(this)
     nativeProxyRelay(filesDir.absolutePath)?.let(::routeWebViewThrough)
     val reporting = getSharedPreferences("sentry", MODE_PRIVATE).getBoolean("enabled", false)
     NativeSentry.apply(this, reporting)
+    ProcessExits.reportUnseen(this, reporting)
+    UploadKeepAlive.attach(this)
     enableEdgeToEdge()
     val heldAnswer = intent.takeIf { CallAnswer.waitsForUnlock(this, it) }
     if (heldAnswer != null) setIntent(Intent(Intent.ACTION_MAIN))
@@ -179,21 +197,25 @@ class MainActivity : TauriActivity() {
     webView.isHapticFeedbackEnabled = false
     webView.addJavascriptInterface(SystemTheme(), "__sableAndroidSystemTheme")
     webView.addJavascriptInterface(SystemTimeFormat(), "__sableAndroidTimeFormat")
-    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-      override fun handleOnBackPressed() {
-        webView.evaluateJavascript(
-          "(typeof window.__sableAndroidBack === 'function' && window.__sableAndroidBack() === true)"
-        ) { consumed ->
-          if (consumed != "true") moveTaskToBack(true)
-        }
-      }
-    })
+    webView.addJavascriptInterface(BackGesture(), "__sableAndroidBackGesture")
+    onBackPressedDispatcher.addCallback(this, webBackCallback)
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
     webView.post {
       val inner = webView.webChromeClient ?: return@post
       val client = FullscreenChromeClient(inner, ::setFullscreenVideo)
       webView.webChromeClient = client
       fullscreenClient = client
+    }
+  }
+
+  /** A disabled callback lets the system play back-to-home, which only moves the task from Android 12. */
+  @Keep
+  private inner class BackGesture {
+    @JavascriptInterface
+    fun setHandled(handled: Boolean) {
+      runOnUiThread {
+        webBackCallback.isEnabled = handled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+      }
     }
   }
 
@@ -438,7 +460,9 @@ class MainActivity : TauriActivity() {
       instance = null
       nativeNetworkChanged(available = true, unmetered = false)
     }
-    
+
+    // The call plugin drops the media session with the activity, which would leave our room membership behind.
+    if (!isChangingConfigurations) nativeHangUpCalls()
     super.onDestroy()
   }
 
@@ -549,6 +573,47 @@ class MainActivity : TauriActivity() {
 
     @Keep
     @JvmStatic
+    @Suppress("unused", "DEPRECATION")
+    fun reverseGeocodeNative(latitude: Double, longitude: Double): String? {
+      val activity = checkNotNull(instance) { "Activity is unavailable" }
+      if (!Geocoder.isPresent()) return null
+      val address = try {
+        Geocoder(activity.applicationContext).getFromLocation(latitude, longitude, 1)?.firstOrNull()
+      } catch (error: IOException) {
+        Log.w("SableGeocode", "the system geocoder failed", error)
+        null
+      }
+      return address?.getAddressLine(0)?.takeIf { it.isNotBlank() }
+    }
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused", "DEPRECATION")
+    fun searchPlacesNative(query: String): String {
+      val activity = checkNotNull(instance) { "Activity is unavailable" }
+      val places = JSONArray()
+      if (!Geocoder.isPresent()) return places.toString()
+      val found = try {
+        Geocoder(activity.applicationContext).getFromLocationName(query, 5).orEmpty()
+      } catch (error: IOException) {
+        Log.w("SableGeocode", "the system geocoder failed", error)
+        emptyList()
+      }
+      for (address in found) {
+        if (!address.hasLatitude() || !address.hasLongitude()) continue
+        val label = address.getAddressLine(0)?.takeIf { it.isNotBlank() } ?: continue
+        places.put(
+          JSONObject()
+            .put("label", label)
+            .put("latitude", address.latitude)
+            .put("longitude", address.longitude),
+        )
+      }
+      return places.toString()
+    }
+
+    @Keep
+    @JvmStatic
     @Suppress("unused")
     fun recentMediaNative(limit: Int, request: Boolean): String {
       val activity = checkNotNull(instance) { "Activity is unavailable" }
@@ -620,6 +685,11 @@ class MainActivity : TauriActivity() {
     @Keep
     @JvmStatic
     @Suppress("unused")
+    fun reportUploadsNative(loaded: Long, total: Long) = UploadKeepAlive.report(loaded, total)
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
     fun setKeepScreenOnNative(on: Boolean) {
       val activity = instance ?: return
       activity.runOnUiThread {
@@ -627,6 +697,20 @@ class MainActivity : TauriActivity() {
           activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
           activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+      }
+    }
+
+    @Keep
+    @JvmStatic
+    @Suppress("unused")
+    fun setSecureWindowNative(secure: Boolean) {
+      val activity = instance ?: return
+      activity.runOnUiThread {
+        if (secure) {
+          activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+          activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
       }
     }

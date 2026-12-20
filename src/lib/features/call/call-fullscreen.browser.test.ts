@@ -30,6 +30,9 @@ test('both fullscreen controls resize native video', async () => {
     deafened: false,
     encryptsMedia: false,
     canScreenShare: false,
+    reactions: new Map(),
+    customReactions: { list: [], load: async () => {} },
+    ownReactionActive: false,
     canSwitchCamera: false,
     remoteVideo: { place, clear: vi.fn(() => Promise.resolve()) },
     rooms: [],
@@ -94,6 +97,7 @@ test('both fullscreen controls resize native video', async () => {
   }
   expect(request).not.toHaveBeenCalled();
 
+  await page.elementLocator(tile).hover();
   await page.elementLocator(top).getByRole('button', { name: 'Full screen', exact: true }).click();
   await page.elementLocator(tile).hover();
   await page.elementLocator(tile).getByRole('button', { name: 'Full screen', exact: true }).click();

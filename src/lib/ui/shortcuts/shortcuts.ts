@@ -4,6 +4,7 @@ export type ShortcutId =
   | 'app.searchMessages'
   | 'app.openBookmarks'
   | 'app.createRoom'
+  | 'app.toggleStreamerMode'
   | 'app.showShortcuts'
   | 'app.openSettings'
   | 'navigation.openRoomSearch'
@@ -101,6 +102,12 @@ export const SHORTCUTS: readonly ShortcutDefinition[] = [
     labelKey: 'common.createARoom',
     category: 'general',
     binding: 'mod+shift+n',
+  },
+  {
+    id: 'app.toggleStreamerMode',
+    labelKey: 'shortcuts.toggleStreamerMode',
+    category: 'general',
+    binding: 'mod+shift+u',
   },
   {
     id: 'app.showShortcuts',
@@ -350,7 +357,7 @@ export const SHORTCUTS: readonly ShortcutDefinition[] = [
     id: 'composer.spoiler',
     labelKey: 'composer.spoiler',
     category: 'composer',
-    binding: 'mod+h',
+    binding: 'mod+l',
     allowInEditable: true,
   },
   {

@@ -1,4 +1,19 @@
 {
+  "upcoming": {
+    "added": [
+      "nameColorsEverywhere",
+      "keepEmojiSheetOpen",
+      "streamerMode",
+      "streamerModeAuto",
+      "streamerHidePersonalInfo",
+      "streamerNotifications",
+      "streamerMuteSounds",
+      "appLock",
+      "appLockGrace",
+      "confirmExternalLinks"
+    ],
+    "changed": []
+  },
   "v26.12.3": {
     "added": [
       "confirmCallSwitch",

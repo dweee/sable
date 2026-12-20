@@ -7,6 +7,7 @@
   import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
 
   import { useCoreClient } from '#lib/core/context.js';
+  import { emojiShortcodes } from '#lib/emoji/emoji.js';
   import { truncateGraphemes } from '#lib/graphemes.js';
   import { i18n } from '#lib/i18n.js';
   import { isPlainClick } from '#lib/ui/plain-click.js';
@@ -47,6 +48,7 @@
   import { FormattedBodyImages } from './formatted-body-images';
   import CodeBlockHeader from './CodeBlockHeader.svelte';
   import EmoteCard from './EmoteCard.svelte';
+  import MentionTint from './MentionTint.svelte';
   import ImageSpoilerControl from '#lib/ui/ImageSpoilerControl.svelte';
   import { splitCodeLines } from '#lib/ui/code-lines.js';
 
@@ -76,6 +78,9 @@
   let definition = $derived(
     definitionAnchor?.dataset.abbrDefinition ??
       (emote ? emoteShortcode(emote) : null) ??
+      (definitionAnchor?.matches('[data-emoji]')
+        ? emojiShortcodes(definitionAnchor.textContent)
+        : null) ??
       (definitionAnchor ? timeDetail(definitionAnchor) : null) ??
       (link ? linkTarget(link) : null) ??
       ''
@@ -355,11 +360,15 @@
     };
   }
 
+  let mentions = $state.raw<{ anchor: HTMLAnchorElement; userId: string }[]>([]);
+
   function relabel(html: string) {
     return (node: HTMLElement) => {
       void html;
+      const found: { anchor: HTMLAnchorElement; userId: string }[] = [];
       for (const anchor of node.querySelectorAll<HTMLAnchorElement>('a[data-matrix-link="user"]')) {
         const link = parseMatrixLink(anchor.href);
+        if (link?.kind === 'user') found.push({ anchor, userId: link.user_id });
         if (
           link?.kind === 'user' &&
           !keepMentionText &&
@@ -379,6 +388,7 @@
 
       const pattern = abbreviations?.pattern;
       if (pattern) markAbbreviations(node, abbreviations.map, pattern);
+      mentions = found;
     };
   }
 
@@ -530,8 +540,14 @@
     const matrix = target.closest<HTMLAnchorElement>('a[data-matrix-link]');
     if (matrix && linkTarget(matrix) !== null) return matrix;
     const found = target.closest<HTMLElement>(
-      'abbr[data-abbr-definition], .time-chip, img[data-mx-emoticon], a[href]'
+      'abbr[data-abbr-definition], .time-chip, img[data-mx-emoticon], [data-emoji], a[href]'
     );
+    if (found?.matches('[data-emoji]') && found.closest('a[href]'))
+      return definitionOf(found.parentElement);
+    const linkedAbbreviation = found?.querySelector<HTMLElement>(
+      ':scope > abbr[data-abbr-definition]'
+    );
+    if (linkedAbbreviation) return linkedAbbreviation;
     return found instanceof HTMLAnchorElement && !linkTarget(found) ? null : found;
   }
 
@@ -639,6 +655,12 @@
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html renderedHtml}
 </div>
+
+{#if preferences.nameColorsEverywhere}
+  {#each mentions as { anchor, userId } (anchor)}
+    <MentionTint {anchor} {userId} />
+  {/each}
+{/if}
 
 {#if imagesConcealed}
   <Button

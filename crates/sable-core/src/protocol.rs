@@ -312,6 +312,29 @@ pub enum CoreEvent {
         subscription: SubscriptionId,
         diffs: Vec<VectorDiff<TimelineItemView>>,
     },
+    /// Changes apply in order to the list the subscription opened with.
+    MemberListDiff {
+        subscription: SubscriptionId,
+        changes: Vec<MemberListChange>,
+    },
+    PinnedViewDiff {
+        subscription: SubscriptionId,
+        changes: Vec<PinnedViewChange>,
+    },
+    /// The rules in force for the room the subscription opened on, `None` when there are none.
+    RoomRulesView {
+        subscription: SubscriptionId,
+        rules: Option<RoomRulesView>,
+    },
+    ThreadSidebarViewDiff {
+        subscription: SubscriptionId,
+        changes: Vec<ThreadSidebarChange>,
+    },
+    /// Whether the space the subscription opened on hides bridge badges for everyone.
+    SpaceBridgeBadgesView {
+        subscription: SubscriptionId,
+        hidden: bool,
+    },
     ThreadsChanged {
         #[cfg_attr(feature = "typegen", specta(type = String))]
         room_id: OwnedRoomId,
@@ -359,6 +382,16 @@ pub enum CoreEvent {
 
     DevicesChanged {
         devices: Vec<DeviceView>,
+    },
+
+    /// Every media upload in flight in this session, replaced whole on change.
+    UploadsChanged {
+        uploads: UploadsView,
+    },
+
+    /// Every listed task of this session, replaced whole on change.
+    TasksChanged {
+        tasks: Vec<TaskView>,
     },
 
     /// Fetched once per session start. `None` when the homeserver has no OAuth.
@@ -495,9 +528,23 @@ pub enum CoreEvent {
         fatal: bool,
     },
 
+    CallEnded {
+        session: CallSessionId,
+    },
+
     CallMembers {
         session: CallSessionId,
         members: Vec<CallMemberView>,
+    },
+
+    CallReaction {
+        session: CallSessionId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        user_id: OwnedUserId,
+        device_id: String,
+        emoji: String,
+        name: String,
+        sound: Option<String>,
     },
 
     IncomingCall {
@@ -898,7 +945,6 @@ pub struct CallMemberView {
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
 #[serde(rename_all = "snake_case")]
 pub enum CallMode {
-    Legacy,
     Compatibility,
     #[serde(rename = "matrix_2")]
     Matrix2,
@@ -910,7 +956,6 @@ pub enum CallMode {
 pub enum CallModeReason {
     Requested,
     StickyOnly,
-    LegacyPeer,
     StickyPeer,
     Fresh,
 }
@@ -990,6 +1035,8 @@ pub struct RoomListItemView {
     pub topic: Option<String>,
     /// The topic's `text/html` representation, sanitised.
     pub topic_html: Option<String>,
+    /// The topic as plain text, read from its HTML when it has one.
+    pub topic_preview: Option<String>,
     pub avatar_url: Option<String>,
     /// The name, alias or id, or the nickname of a one-to-one room's other person.
     pub display_name: String,
@@ -1060,6 +1107,8 @@ pub struct RoomUnreadView {
     pub highlight: u32,
     /// Set by hand, so it survives a mute.
     pub marked: bool,
+    /// The counts may be too low: events after the read receipt aren't loaded.
+    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -1378,6 +1427,7 @@ pub enum VerificationView {
     Cancelled {
         reason: String,
     },
+    AcceptedElsewhere,
 }
 
 /// A square of `width` rows, `modules` holding `1` for a dark module.
@@ -1447,7 +1497,7 @@ pub struct UserDeviceView {
 pub enum JoinRuleView {
     Public,
     Invite,
-    /// Anyone may ask. A member approves.
+    /// Anyone may ask. Someone who can invite approves.
     Knock,
     Restricted,
     KnockRestricted,
@@ -1496,6 +1546,8 @@ pub struct RoomPreviewView {
     pub topic: Option<String>,
     /// The topic's `text/html` representation, sanitised.
     pub topic_html: Option<String>,
+    /// The topic as plain text, read from its HTML when it has one.
+    pub topic_preview: Option<String>,
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub avatar_url: Option<OwnedMxcUri>,
     pub room_kind: Option<RoomKind>,
@@ -1505,6 +1557,9 @@ pub struct RoomPreviewView {
     /// `null` when this account has no membership in the room.
     pub state: Option<RoomStateView>,
     pub via: RoomPreviewViaView,
+    /// `null` when the source could not tell.
+    pub encrypted: Option<bool>,
+    pub room_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2330,6 +2385,7 @@ pub enum TimelineItemContentView {
         caption: Option<String>,
         /// Sanitised display HTML for a formatted caption, when present.
         html: Option<String>,
+        edited: bool,
         source: String,
         external_url: Option<String>,
         mime: Option<String>,
@@ -2350,6 +2406,7 @@ pub enum TimelineItemContentView {
         caption: Option<String>,
         /// Sanitised display HTML for a formatted caption, when present.
         html: Option<String>,
+        edited: bool,
         source: String,
         external_url: Option<String>,
         mime: Option<String>,
@@ -2367,6 +2424,7 @@ pub enum TimelineItemContentView {
         caption: Option<String>,
         /// Sanitised display HTML for a formatted caption, when present.
         html: Option<String>,
+        edited: bool,
         source: String,
         external_url: Option<String>,
         mime: Option<String>,
@@ -2382,6 +2440,7 @@ pub enum TimelineItemContentView {
         caption: Option<String>,
         /// Sanitised display HTML for a formatted caption, when present.
         html: Option<String>,
+        edited: bool,
         source: String,
         external_url: Option<String>,
         mime: Option<String>,
@@ -2548,6 +2607,15 @@ pub enum StateChangeView {
     },
     RoomRules {
         removed: bool,
+    },
+    GuestAccess {
+        allowed: bool,
+    },
+    JoinRule {
+        rule: RoomJoinRuleView,
+    },
+    HistoryVisibility {
+        visibility: HistoryVisibilityView,
     },
 }
 
@@ -3019,6 +3087,19 @@ pub struct MemberView {
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum MemberListChange {
+    Upsert {
+        member: MemberView,
+    },
+    /// The core reloaded the whole list.
+    Reset {
+        members: Vec<MemberView>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
 pub struct JoinRequestRoomView {
     #[cfg_attr(feature = "typegen", specta(type = String))]
     pub room_id: OwnedRoomId,
@@ -3205,6 +3286,20 @@ pub struct PinReadStateView {
     pub fresh_ids: Vec<OwnedEventId>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PinnedViewChange {
+    /// The pinned list or the read state changed. Items of pins no longer listed are dropped.
+    Pins { pins: PinReadStateView },
+    /// `settled` lists every id asked for, including those no item could be found for.
+    Resolved {
+        items: Vec<TimelineItemView>,
+        #[cfg_attr(feature = "typegen", specta(type = Vec<String>))]
+        settled: Vec<OwnedEventId>,
+    },
+}
+
 /// MSC4529 keeps three states apart: no override, an override that removes
 /// the value, and an override that replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3310,6 +3405,8 @@ pub struct AbbreviationView {
     pub definition: String,
     #[serde(default)]
     pub cased: bool,
+    #[serde(default)]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3441,6 +3538,42 @@ pub struct HomeserverSoftwareView {
     pub version: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct UploadsView {
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub loaded: u64,
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub total: u64,
+    /// Set on the one update that follows an upload failing for good.
+    pub failed: bool,
+}
+
+/// A long operation listed for the user once it turned out slow.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct TaskView {
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub id: u64,
+    pub kind: TaskKind,
+    /// `None` while the task runs.
+    pub failure: Option<RpcCode>,
+}
+
+/// Two tasks of the same kind are attempts at the same thing, so a success clears the
+/// failure an earlier attempt left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TaskKind {
+    /// The room list has nothing to show yet.
+    FirstSync,
+    Join {
+        /// As the caller gave it, a room id or an alias.
+        address: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type))]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -3496,6 +3629,51 @@ pub struct ThreadRefView {
     pub room_id: OwnedRoomId,
     #[cfg_attr(feature = "typegen", specta(type = String))]
     pub event_id: OwnedEventId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+pub struct ThreadMentionView {
+    #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+    pub timestamp: u64,
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ThreadSidebarChange {
+    /// The pinned and dismissed threads, as this account has them.
+    Document {
+        pins: Vec<ThreadRefView>,
+        dismissed: Vec<ThreadRefView>,
+    },
+    /// A thread the sidebar may list. `active` is set when the account took part in it or was
+    /// mentioned in it and has not dismissed it, and `timestamp` is then that activity.
+    /// `root` is only sent when it changed.
+    Thread {
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        room_id: OwnedRoomId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        root_id: OwnedEventId,
+        #[cfg_attr(feature = "typegen", specta(type = specta_typescript::Number))]
+        timestamp: u64,
+        active: bool,
+        mention: Option<ThreadMentionView>,
+        root: Option<Box<TimelineItemView>>,
+    },
+    Removed {
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        room_id: OwnedRoomId,
+        #[cfg_attr(feature = "typegen", specta(type = String))]
+        root_id: OwnedEventId,
+    },
+    /// Discovery for these rooms, or for every room when `room_ids` is `None`, may have missed
+    /// activity, so the next `discover_threads` for them loads again.
+    Stale {
+        #[cfg_attr(feature = "typegen", specta(type = Option<Vec<String>>))]
+        room_ids: Option<Vec<OwnedRoomId>>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]

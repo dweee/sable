@@ -1,18 +1,30 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+
   import { useCoreClient } from '#lib/core/context.js';
   import { i18n } from '#lib/i18n.js';
   import Button from './primitives/Button.svelte';
 
   const core = useCoreClient();
 
-  let offlineSettled = $state(false);
+  let settledState = $state<'offline' | 'syncing' | null>(null);
+  const offlineSettled = $derived(settledState === 'offline');
+  // The alert list reports a first sync as a task. The core lists it after 3 s, before this banner's 5 s.
+  const firstSyncListed = $derived(
+    core.tasks.some((task) => task.kind.type === 'first_sync' && task.failure === null)
+  );
 
   $effect(() => {
-    if (core.sync?.state !== 'offline') {
-      offlineSettled = false;
+    const state = core.sync?.state;
+    if (state !== 'offline' && state !== 'syncing') {
+      settledState = null;
       return;
     }
-    const timer = setTimeout(() => (offlineSettled = true), 3000);
+    if (untrack(() => settledState) !== null) {
+      settledState = state;
+      return;
+    }
+    const timer = setTimeout(() => (settledState = state), 5000);
     return () => clearTimeout(timer);
   });
 
@@ -50,6 +62,9 @@
     if (offlineSettled) {
       return { kind: 'retry' as const, text: i18n.t('errors.offline') };
     }
+    if (settledState === 'syncing' && !firstSyncListed && !core.accountLocked) {
+      return { kind: 'warn' as const, text: i18n.t('errors.connecting') };
+    }
     return null;
   });
 
@@ -68,20 +83,20 @@
   <div class={['banner', { crash: notice.kind === 'crash' }]} role="alert">
     <p class="message">{notice.text}</p>
     {#if notice.kind === 'crash'}
-      <Button class="reload-button" size="small" variant="danger" onclick={reload}
-        >{i18n.t('common.reload')}</Button
-      >
+      <Button class="reload-button" size="small" variant="danger" onclick={reload}>
+        {i18n.t('common.reload')}
+      </Button>
     {:else if notice.kind === 'offer'}
-      <Button size="small" variant="ghost" onclick={() => core.declineLocalNetwork()}
-        >{i18n.t('errors.localNetworkDecline')}</Button
-      >
-      <Button size="small" onclick={() => void core.allowLocalNetwork()}
-        >{i18n.t('errors.localNetworkAllow')}</Button
-      >
+      <Button size="small" variant="ghost" onclick={() => core.declineLocalNetwork()}>
+        {i18n.t('errors.localNetworkDecline')}
+      </Button>
+      <Button size="small" onclick={() => void core.allowLocalNetwork()}>
+        {i18n.t('errors.localNetworkAllow')}
+      </Button>
     {:else if notice.kind === 'retry'}
-      <Button size="small" variant="ghost" onclick={() => void core.retrySync()}
-        >{i18n.t('common.retry')}</Button
-      >
+      <Button size="small" variant="ghost" onclick={() => void core.retrySync()}>
+        {i18n.t('common.retry')}
+      </Button>
     {/if}
   </div>
 {/if}

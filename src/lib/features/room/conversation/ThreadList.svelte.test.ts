@@ -56,6 +56,7 @@ Object.assign(core.rpc.timeline, { listThreads });
 
 afterEach(() => {
   clearThreadRepliesCache();
+  core.profile.mockReturnValue(null);
   listThreads.mockReset();
   core.rpc.messages.eventReactions.mockReset();
   core.rpc.messages.eventReactions.mockResolvedValue([]);
@@ -205,7 +206,7 @@ test('a root shows its reply count and latest reply instead of an open button', 
 });
 
 test('thread previews show the sender profile color and pronouns', async () => {
-  core.userProfile.mockResolvedValue({
+  core.profile.mockReturnValue({
     name_color_light: '#2f5a1f',
     name_color_dark: '#9fd07c',
     pronouns: [{ summary: 'they/them', language: null }],
@@ -218,9 +219,7 @@ test('thread previews show the sender profile color and pronouns', async () => {
   });
 
   await vi.waitFor(() => {
-    expect(core.userProfile).toHaveBeenCalledWith('@ana:example.org', false, {
-      signal: expect.any(AbortSignal) as AbortSignal,
-    });
+    expect(core.profile).toHaveBeenCalledWith('@ana:example.org');
     expect(screen.getByText('they/them')).toBeInTheDocument();
   });
   expect(document.querySelector('.message')?.getAttribute('style')).toContain(
@@ -257,6 +256,59 @@ test('the unread filter shows only unread threads', async () => {
     expect(rows()).toHaveLength(1);
   });
   expect(within(rows()[0]).getByText('Boring topic;dr')).toBeInTheDocument();
+});
+
+test('a thread shows its unread reply count and a thread never read shows New', async () => {
+  const day = 24 * 60 * 60 * 1000;
+  const thread = (id: string, body: string, sender: string, replyAge: number) => ({
+    ...root(`$${id}`, body),
+    thread_summary: {
+      num_replies: 2,
+      latest_event_id: `$${id}-reply`,
+      latest_timestamp: Date.now() - replyAge * day,
+      latest_sender: sender,
+      current_user_participated: null,
+      latest_body: 'A reply',
+      latest_fallback: null,
+      latest_emotes: [],
+    },
+  });
+  listThreads.mockResolvedValueOnce({
+    roots: [
+      thread('release', 'Release follow-up', '@bob:example.org', 0),
+      thread('welcome', 'Welcome thread', '@ana:example.org', 1),
+    ],
+    next_batch: null,
+  });
+  core.rpc.timeline.unreadDiagnostics.mockResolvedValueOnce({
+    main: { unread: 0, notifying: 0, highlight: 0, receipt_event_id: null },
+    server_notifications: 0,
+    server_highlights: 0,
+    unthreaded_receipt_timestamp: null,
+    threads: [
+      {
+        root_event_id: '$release',
+        unread: 2,
+        notifying: 0,
+        highlight: 0,
+        receipt_event_id: '$previous',
+      },
+    ],
+  });
+  renderWithTooltips(ThreadList, {
+    roomId: '!room:example.org',
+    members: [],
+    onOpenThread: vi.fn(),
+  });
+  await vi.waitFor(() => {
+    expect(rows()).toHaveLength(2);
+  });
+
+  const [release, welcome] = rows();
+  expect(release).toHaveTextContent('Release follow-up');
+  expect(release).toHaveTextContent('2 unread replies');
+  expect(welcome).toHaveTextContent('Welcome thread');
+  expect(welcome).toHaveTextContent('New');
 });
 
 test('says so when there are no unread threads', async () => {

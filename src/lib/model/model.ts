@@ -70,7 +70,7 @@ export class ModelAssetError extends Error {
   }
 }
 
-async function fetchModel(): Promise<Response> {
+export async function fetchModel(): Promise<Response> {
   const response = await fetch(modelWasm);
   if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
     throw new ModelAssetError(response.status);
@@ -79,7 +79,9 @@ async function fetchModel(): Promise<Response> {
 }
 
 /** Every call below needs this to have settled once; a failed load is retried. */
-export function loadModel(source: () => Promise<Response> = fetchModel): Promise<unknown> {
+export function loadModel(
+  source: () => Promise<Response | ArrayBuffer> = fetchModel
+): Promise<unknown> {
   const pending = (loading ??= loadWasm({ module_or_path: source() }).catch((error: unknown) => {
     loading = null;
     throw error;
@@ -132,6 +134,10 @@ export function searchOperators(): SearchOperator[] {
 
 export function parseMatrixLink(href: string, linkHost: string): MatrixLink | null {
   return JSON.parse(wasm.parseMatrixLink(href, linkHost)) as MatrixLink | null;
+}
+
+export function nativeMatrixUri(href: string, linkHost: string): string | null {
+  return wasm.nativeMatrixUri(href, linkHost) ?? null;
 }
 
 export function parseJoinAddress(input: string, linkHost: string): JoinAddress | null {
@@ -639,10 +645,11 @@ export function reactionKey(content: unknown): string | null {
 export function markdownToContent(
   markdown: string,
   pills: readonly ComposerPill[],
-  linkHost: string
+  linkHost: string,
+  convertMatrixLinks = true
 ): ComposerContent {
   return JSON.parse(
-    wasm.markdownToContent(markdown, JSON.stringify(pills), linkHost)
+    wasm.markdownToContent(markdown, JSON.stringify(pills), linkHost, convertMatrixLinks)
   ) as ComposerContent;
 }
 

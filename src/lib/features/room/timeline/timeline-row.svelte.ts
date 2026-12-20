@@ -2,27 +2,23 @@ import { onDestroy, type Snippet } from 'svelte';
 import { on } from 'svelte/events';
 
 import type {
-  MemberView,
   PerMessageProfileView,
   TimelineItemView,
   UrlPreviewView,
 } from '#src/generated/protocol';
 
-import { copyText } from '#lib/platform/clipboard.js';
-import { shareLink, sharesLinks } from '#lib/platform/files.js';
-import { i18n } from '#lib/i18n.js';
-import { toasts } from '#lib/ui/toasts.svelte.js';
 import { useCoreClient } from '#lib/core/context.js';
 import { cursorAnchor, type CursorAnchor } from '#lib/ui/cursor-anchor.js';
 import { LongPress, touchContextMenu } from '#lib/ui/long-press.svelte.js';
 import { DoubleTap } from '#lib/ui/double-tap.js';
 import { hapticFeedback } from '#lib/platform/haptics.js';
+import { isEditableTarget } from '#lib/ui/shortcuts/binding.js';
 import { usePersonaStore } from '#lib/personas/personas.svelte.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
 import { type MessageSwipeAction, type TimelineLayout } from '#lib/settings/definitions.js';
 import { useBookmarks } from '#lib/rooms/bookmarks.svelte.js';
 import { useRoomCosmetics, type SenderCosmetics } from '#lib/rooms/room-cosmetics.svelte.js';
-import { matrixLinkDestination, parseMatrixLink, type MatrixLink } from '#lib/rooms/matrix-link.js';
+import type { MatrixLink } from '#lib/rooms/matrix-link.js';
 import { useRoomList } from '#lib/rooms/room-list.svelte.js';
 
 import { useSenderColors } from '../members/members.js';
@@ -30,6 +26,7 @@ import { hasSenderRoles, useSenderRoles } from '../members/sender-roles.js';
 import { MessageSwipe } from '../messages/message-swipe.svelte.js';
 import type { SwipeSide } from '../messages/message-swipe';
 import { messageGesture, type MessageGesture } from '../messages/message-gestures';
+import { linkActions, type LinkActions } from '../messages/link-actions';
 import { useMessageMenu } from '../messages/message-menu-open.svelte.js';
 import { hasMessageSelection, useMessageSelection } from '../messages/message-selection.svelte.js';
 import type { MessageActions } from '../messages/message-menu-items';
@@ -39,10 +36,10 @@ import {
   type MessageCallbacks,
 } from '../messages/message-action-controller.svelte.js';
 import { usePinnedEvents } from './pinned-events.svelte.js';
-import type { TimelineEventIndex } from './timeline-event-index';
-import { TimelineItemProfiles } from './timeline-item-profiles.svelte';
+import { useTimelineRoom } from './timeline-room';
 import { TimelineItemEngagement } from './timeline-item-engagement.svelte';
 import { selectedText, withSelectedText } from './timeline-item-selection';
+import { sendStatus } from './send-status';
 
 export interface TimelineCallbacks extends MessageCallbacks {
   onMatrixLink?: (link: MatrixLink, anchor: HTMLAnchorElement) => void;
@@ -60,44 +57,30 @@ export interface TimelineCallbacks extends MessageCallbacks {
   onSwipeMembers?: () => void;
 }
 
-export interface TimelineItemProps extends TimelineCallbacks {
+export interface TimelineItemProps {
   item: TimelineItemView;
   collapsed: boolean;
   unreadCount?: number;
   replyPersona?: PerMessageProfileView | null;
   threadPersona?: PerMessageProfileView | null;
-  roomId?: string;
   highlighted?: boolean;
-  currentUserId?: string | null;
-  canRedactOwn?: boolean;
-  canRedactOthers?: boolean;
-  canPin?: boolean;
-  encrypted?: boolean | null;
   selected?: boolean;
   editing?: boolean;
   editor?: Snippet;
   layout?: TimelineLayout;
+  alignOwn?: boolean;
   preview?: boolean;
   loadPreviewProfile?: boolean;
   timeAction?: { label: string; run: () => void };
   headerAction?: Snippet;
-  alignOwn?: boolean;
-  avatarsInHeaders?: boolean;
-  members?: readonly MemberView[];
   onJumpToEvent?: (eventId: string) => void;
-  events?: TimelineEventIndex;
-  onMenuOpenChange?: (open: boolean) => void;
   placeholder?: boolean;
   placeholderCharacters?: number;
   overrideCosmetics?: SenderCosmetics | null;
 }
 
-export interface TimelineRowOptions extends MessageCallbacks {
+export interface TimelineRowOptions {
   item: TimelineItemView;
-  roomId: string;
-  canPin: boolean;
-  canRedactOwn: boolean;
-  canRedactOthers: boolean;
   preview: boolean;
   loadPreviewProfile: boolean;
   selected: boolean;
@@ -106,9 +89,6 @@ export interface TimelineRowOptions extends MessageCallbacks {
   replySender: string | null;
   hasLinkPreviews: boolean;
   linkPreviews: readonly UrlPreviewView[];
-  onMenuOpenChange?: (open: boolean) => void;
-  onSwipeMembers?: () => void;
-  onCancelSend?: (transactionId: string) => void;
 }
 
 const SWIPE_SLOTS = {
@@ -122,10 +102,10 @@ export class TimelineRow {
   actionsPinned = $state(false);
 
   readonly core = useCoreClient();
+  readonly room = useTimelineRoom();
   readonly dialogs = useMessageDialogs();
   readonly menu = useMessageMenu();
   readonly selection = hasMessageSelection() ? useMessageSelection() : null;
-  readonly profiles = new TimelineItemProfiles(this.core);
   readonly engagement = new TimelineItemEngagement(() => this.element);
   readonly actionExecutor: MessageActionExecutor;
   readonly swipe: MessageSwipe;
@@ -133,6 +113,7 @@ export class TimelineRow {
   readonly #doubleTap: DoubleTap;
   readonly #roomCosmetics = useRoomCosmetics();
   readonly #roomList = useRoomList();
+  readonly #bookmarks = useBookmarks();
   readonly #senderRoles = hasSenderRoles() ? useSenderRoles() : null;
   readonly #senderColors = useSenderColors();
   readonly #options: () => TimelineRowOptions;
@@ -142,18 +123,30 @@ export class TimelineRow {
     this.actionExecutor = new MessageActionExecutor(
       () => {
         const options = this.#options();
+        const { roomId, canPin, canRedactOwn, canRedactOthers, callbacks } = this.room;
         return {
           ...options,
+          roomId,
+          canPin,
+          canRedactOwn,
+          canRedactOthers,
+          onToggleReaction: callbacks.onToggleReaction,
+          onMarkUnread: callbacks.onMarkUnread,
+          onReply: callbacks.onReply,
+          onCancelContext: callbacks.onCancelContext,
+          onDelete: callbacks.onDelete,
+          onOpenThread: callbacks.onOpenThread,
+          onCopyLink: callbacks.onCopyLink,
           senderTimezone: this.senderTimezone,
           anchor: this.#anchor ?? this.element,
-          onEdit: options.item.forwarded ? undefined : options.onEdit,
+          onEdit: options.item.forwarded ? undefined : callbacks.onEdit,
         };
       },
       {
         core: this.core,
         personaStore: usePersonaStore(),
         pinnedEvents: usePinnedEvents(),
-        bookmarks: useBookmarks(),
+        bookmarks: this.#bookmarks,
         dialogs: this.dialogs,
         isDirect: (roomId) => this.#roomList.byId(roomId)?.is_direct ?? false,
       }
@@ -188,19 +181,26 @@ export class TimelineRow {
       gesture.run();
     });
 
-    $effect(() => {
-      const { item, replySender, preview, loadPreviewProfile } = this.#options();
-      this.profiles.sync(item.sender, replySender, preview && !loadPreviewProfile);
-    });
-
     // A virtualised row can unmount mid-press, so the pending timer has to go.
     onDestroy(() => {
       this.press.cancel();
-      this.profiles.dispose();
     });
   }
 
-  readonly profile = $derived(this.profiles.sender);
+  readonly #lookUpProfiles = $derived.by(() => {
+    const { preview, loadPreviewProfile } = this.#options();
+    return !preview || loadPreviewProfile;
+  });
+  readonly profile = $derived.by(() =>
+    this.core.profile(this.#lookUpProfiles ? this.#options().item.sender : null)
+  );
+  readonly replyProfile = $derived.by(() =>
+    this.core.profile(this.#lookUpProfiles ? this.#options().replySender : null)
+  );
+  readonly bookmarked = $derived.by(() => {
+    const { item, preview } = this.#options();
+    return !preview && this.#bookmarks.has(this.room.roomId, item.event_id);
+  });
   readonly senderTimezone = $derived(this.profile?.timezone ?? null);
   readonly senderCosmetics = $derived.by(() => {
     const { item, overrideCosmetics } = this.#options();
@@ -219,11 +219,14 @@ export class TimelineRow {
       roleColor: this.senderRole?.color,
     });
   });
+  readonly sendStatus = $derived.by(() =>
+    sendStatus(this.#options().item.send_state, this.core.accountLocked)
+  );
   readonly stalled = $derived.by(() => {
     const { send_state } = this.#options().item;
-    return send_state?.status === 'failed' ? send_state : null;
+    return this.sendStatus === 'failed' && send_state?.status === 'failed' ? send_state : null;
   });
-  readonly pending = $derived.by(() => this.#options().item.send_state?.status === 'sending');
+  readonly pending = $derived(this.sendStatus === 'sending' || this.sendStatus === 'retrying');
   readonly swipeIndicator = $derived.by(() => {
     if (this.swipe.offset === 0) return undefined;
     const { side, action } = this.swipe;
@@ -239,7 +242,8 @@ export class TimelineRow {
     return !preview && item.event_id !== null && this.stalled === null && !this.pending;
   });
   readonly canCancelSend = $derived.by(() => {
-    const { item, preview, onCancelSend } = this.#options();
+    const { item, preview } = this.#options();
+    const { onCancelSend } = this.room.callbacks;
     return !preview && this.pending && item.transaction_id !== null && onCancelSend !== undefined;
   });
   readonly actions = $derived.by((): MessageActions => {
@@ -256,13 +260,15 @@ export class TimelineRow {
     return {
       onEdit: this.actionExecutor.actions.onEdit,
       onCancelSend: () => {
-        const { item, onCancelSend } = this.#options();
-        if (this.pending && item.transaction_id) onCancelSend?.(item.transaction_id);
+        const { item } = this.#options();
+        if (this.pending && item.transaction_id)
+          this.room.callbacks.onCancelSend?.(item.transaction_id);
       },
     };
   });
   readonly #gestureActions = $derived.by((): MessageActions => {
-    const { selected, editing, onCancelContext } = this.#options();
+    const { selected, editing } = this.#options();
+    const { onCancelContext } = this.room.callbacks;
     const { onReply, onEdit } = this.actions;
     return {
       ...this.actions,
@@ -276,7 +282,7 @@ export class TimelineRow {
     return messageGesture(action, {
       actions: this.#gestureActions,
       reaction: preferences.doubleTapReaction,
-      onMembers: this.#options().onSwipeMembers,
+      onMembers: this.room.callbacks.onSwipeMembers,
     });
   }
 
@@ -327,10 +333,11 @@ export class TimelineRow {
   pinActions = (open: boolean): void => {
     if (open) this.#anchor = null;
     this.actionsPinned = open;
-    this.#options().onMenuOpenChange?.(open);
+    this.room.onMenuOpenChange?.(open);
   };
 
   pointerDown = (event: PointerEvent): void => {
+    if (isEditableTarget(event.target)) return;
     this.press.start(event);
     this.#doubleTap.down(event);
     if (event.pointerType === 'mouse') this.engagement.hold();
@@ -347,6 +354,7 @@ export class TimelineRow {
   };
 
   openContextMenu = (event: MouseEvent): void => {
+    if (isEditableTarget(event.target)) return;
     if (this.selecting) {
       event.preventDefault();
       return;
@@ -376,28 +384,13 @@ export class TimelineRow {
     }));
   };
 
-  #linkActions(
-    event: Event
-  ): Pick<MessageActions, 'linkDestination' | 'onCopyHref' | 'onShareHref'> {
+  #linkActions(event: Event): LinkActions {
     const target = event.target instanceof Element ? event.target : null;
     const link = target?.closest<HTMLAnchorElement>('a[href]')?.href;
     if (!link || !this.actionable) return {};
-    const concealed = target.closest('[data-mx-spoiler]:not([aria-pressed="false"])');
-    const matrix = concealed ? null : parseMatrixLink(link);
-    return {
-      linkDestination: matrix ? matrixLinkDestination(matrix) : undefined,
-      onCopyHref: () => {
-        void copyText(link)
-          .then(() => toasts.info(i18n.t('timeline.linkCopied')))
-          .catch(() => toasts.error(i18n.t('errors.copyFailed')));
-      },
-      onShareHref: sharesLinks()
-        ? () => {
-            void shareLink(link).catch((error: unknown) => {
-              console.debug('[sable timeline] share dismissed', error);
-            });
-          }
-        : undefined,
-    };
+    return linkActions(
+      link,
+      target.closest('[data-mx-spoiler]:not([aria-pressed="false"])') !== null
+    );
   }
 }

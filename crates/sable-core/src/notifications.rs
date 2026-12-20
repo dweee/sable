@@ -26,7 +26,7 @@ pub use push_cache::evict as evict_push_cache;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use pusher::GATEWAY_PATH;
 pub(crate) use pusher::{gateway, pusher_display_name};
-pub use pusher::{remove_pusher, set_pusher};
+pub use pusher::{remove_pusher, set_email_pusher, set_pusher};
 #[cfg(not(target_family = "wasm"))]
 pub use session::{
     PushSession, SentProfile, SentReply, cold_push_active_elsewhere, cold_push_media,
@@ -36,7 +36,9 @@ pub use view::{
     NOISY_KEY, every_encrypted_event_pushed, fetch_push_event, is_backfill, is_read, notification,
     notifies, uses_direct_push_rules,
 };
-pub(crate) use view::{foreground_notification, invite_notification, raw_is_encrypted};
+pub(crate) use view::{
+    foreground_notification, invite_notification, is_alertable_kind, raw_is_encrypted,
+};
 
 #[cfg(test)]
 mod tests;

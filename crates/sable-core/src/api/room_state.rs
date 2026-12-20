@@ -3,12 +3,11 @@ use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::ruma::api::client::state::get_state_events;
 use matrix_sdk::ruma::events::room::avatar::RoomAvatarEventContent;
 use matrix_sdk::ruma::events::room::topic::RoomTopicEventContent;
-use matrix_sdk::ruma::serde::Raw;
 use serde::{Deserialize, Serialize};
 use sable_model::bot_commands::BotCommand;
 
 use super::{SessionHandler, Json};
-use crate::protocol::{AbbreviationView, RpcError, HistoryVisibilityView, PresenceHintView, JoinRuleView, RoomRulesSettingsView, RoomRulesView, RoomStateEventView};
+use crate::protocol::{AbbreviationView, RpcError, SubscriptionId, HistoryVisibilityView, PresenceHintView, JoinRuleView, RoomRulesSettingsView, RoomRulesView, RoomStateEventView};
 use crate::{ResultExt, account_data, SignedIn};
 use crate::media::mxc_uri;
 use crate::room_rules::RulesEdit;
@@ -32,6 +31,8 @@ domain! {
     abbreviations,
     set_abbreviations,
     rules,
+    subscribe_rules,
+    subscribe_bridge_badges,
     accept_rules,
     own_rules,
     set_rules,
@@ -80,7 +81,7 @@ pub struct SetTopicParams {
 }
 
 pub(crate) fn topic_content(topic: &str) -> RoomTopicEventContent {
-    match sable_model::markdown::markdown_to_content(topic, &[], None).formatted_body {
+    match sable_model::markdown::markdown_to_content(topic, &[], None, true).formatted_body {
         Some(html) => RoomTopicEventContent::html(topic, html),
         None => RoomTopicEventContent::new(topic.to_owned()),
     }
@@ -458,6 +459,54 @@ impl SessionHandler for RulesParams {
     }
 }
 
+/// Closed with `timeline.unsubscribe`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeRulesParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub room_id: OwnedRoomId,
+}
+
+/// Later changes arrive as `room_rules_view` events for `subscription`.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeRulesOk {
+    pub subscription: SubscriptionId,
+    pub rules: Option<RoomRulesView>,
+}
+
+impl SessionHandler for SubscribeRulesParams {
+    type Ok = SubscribeRulesOk;
+
+    async fn run(self, session: &SignedIn) -> Result<SubscribeRulesOk, RpcError> {
+        session.subscribe_rules(self.room_id).await
+    }
+}
+
+/// Closed with `timeline.unsubscribe`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeBridgeBadgesParams {
+    #[cfg_attr(feature = "typegen", specta(type = String))]
+    pub room_id: OwnedRoomId,
+}
+
+/// Later changes arrive as `space_bridge_badges_view` events for `subscription`.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+pub struct SubscribeBridgeBadgesOk {
+    pub subscription: SubscriptionId,
+    pub hidden: bool,
+}
+
+impl SessionHandler for SubscribeBridgeBadgesParams {
+    type Ok = SubscribeBridgeBadgesOk;
+
+    async fn run(self, session: &SignedIn) -> Result<SubscribeBridgeBadgesOk, RpcError> {
+        session.subscribe_bridge_badges(self.room_id).await
+    }
+}
+
 /// `room_id` is the view's `source_room_id` and `version` the one it showed.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
@@ -606,14 +655,14 @@ impl SessionHandler for SetAccountDataParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
-        let raw = Raw::new(&self.content)
-            .or_failed(session.core(), "set_room_account_data")?
-            .cast_unchecked();
-        session.room(&self.room_id)?
-            .set_account_data_raw(self.event_type.into(), raw)
+        session
+            .put_room_account_data(
+                &session.room(&self.room_id)?,
+                &self.event_type,
+                &self.content,
+                "set_room_account_data",
+            )
             .await
-            .or_failed(session.core(), "set_room_account_data")?;
-        Ok(())
     }
 }
 

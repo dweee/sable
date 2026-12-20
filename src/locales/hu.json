@@ -429,8 +429,6 @@
     "inviteBody": "Hívjon meg valakit ide: {{name}}.",
     "inviteSubmit": "Meghívás",
     "inviteSent": "{{user}} meghívva.",
-    "inviteConvertBody": "Ez egy közvetlen üzenet. Ha meghív valakit, csoporttá alakul, és ez nem vonható vissza.",
-    "inviteConvertConfirm": "Átalakítás és meghívás",
     "jumpBody": "Megnyitja a szobát egy adott időpont utáni első üzenetnél.",
     "jumpLastWeek": "Egy hete",
     "jumpSubmit": "Ugrás",
@@ -1776,7 +1774,6 @@
     "captionPositionBelow": "Alul",
     "captionPositionInline": "Mellette",
     "captionPositionHidden": "Rejtett",
-    "doubleTapReact": "Dupla koppintás a reagáláshoz",
     "showRoleTooltip": "Szerepkör nevének megjelenítése rámutatáskor",
     "doubleTapReaction": "Dupla koppintásos reakció",
     "hideTypingIndicators": "Gépelésjelzők elrejtése",
@@ -1931,7 +1928,6 @@
     "callMode": "Hívásmód",
     "callModeHint": "Melyik MatrixRTC tagsági formátummal csatlakozzon a hívásokhoz. Az Automatikus a hívásban már lévőket követi.",
     "callModeAuto": "Automatikus",
-    "callModeLegacy": "Régi",
     "callModeCompatibility": "Kompatibilitás",
     "callModeMatrix2": "Matrix 2.0",
     "callCompatSticky": "Tapadós események (MSC4354)",
@@ -2354,7 +2350,6 @@
     "devicesDashboard": "Eszközök irányítópultja",
     "supporterThanksButton": "Jelvény testreszabása",
     "messageSwipeAction": "Üzenet balra húzásakor",
-    "messageSwipeActionReply": "Válasz",
     "messageSwipeActionMembers": "A taglista megnyitása",
     "showAllTimestamps": "Idő megjelenítése minden üzenetnél",
     "pushInactiveTimeout": "Más eszközök riasztása ennyi idő után:",
@@ -2656,10 +2651,6 @@
       "gif": {
         "description": "GIF keresése és küldése",
         "usage": "/gif [keresés]"
-      },
-      "bugreport": {
-        "description": "A hibajelentő űrlap megnyitása",
-        "usage": "/bugreport"
       },
       "hug": {
         "description": "Ölelés küldése",
@@ -3156,14 +3147,12 @@
     "debugBackends": "Háttérrendszerek",
     "debugEncrypted": "Titkosított",
     "debugModes": {
-      "legacy": "Régi (a legrégebbi tag)",
       "compatibility": "Kompatibilitás (több SFU)",
       "matrix_2": "Matrix 2.0 (MSC4354 tapadós)"
     },
     "debugReasons": {
       "requested": "A beállításokban kérve",
       "sticky_only": "Csak tapadós események küldhetők",
-      "legacy_peer": "A hívásban van egy régi partner",
       "sticky_peer": "A hívásban van egy Matrix 2.0 partner",
       "fresh": "Új hívás"
     },

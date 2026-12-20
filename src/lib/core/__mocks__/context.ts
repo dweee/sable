@@ -7,6 +7,7 @@ import {
   type OAuthMetadataView,
   type RecentUse,
   type Rpc,
+  type TaskView,
 } from '#src/generated/protocol';
 
 const pending = () => new Promise<never>(() => {});
@@ -47,6 +48,10 @@ export function createCoreStub<T extends Record<string, unknown> & { rpc?: RpcOv
     userProfile: vi.fn<(...args: never[]) => Promise<unknown>>(() =>
       Promise.reject(new Error('profile unavailable'))
     ),
+    profile: vi.fn<(...args: never[]) => unknown>(() => null),
+    shownProfile: vi.fn<(...args: never[]) => Promise<unknown>>(() =>
+      Promise.reject(new Error('profile unavailable'))
+    ),
     cachedUserProfile: vi.fn<(...args: never[]) => unknown>(() => null),
     forgetProfileFailure: vi.fn(),
     refreshUserProfile: vi.fn<(...args: never[]) => Promise<unknown>>(() =>
@@ -56,9 +61,9 @@ export function createCoreStub<T extends Record<string, unknown> & { rpc?: RpcOv
     subscribeEvents: vi.fn<(listener: (event: CoreEvent) => void) => () => void>(() => () => {}),
     onProfileChanged: vi.fn(() => () => {}),
     oauthMetadata: null as OAuthMetadataView | null,
+    tasks: [] as TaskView[],
     rpc: mockRpc(
       {
-        account: { threadSidebar: vi.fn(() => Promise.resolve({ pins: [], dismissed: [] })) },
         members: {
           powerLevelTags: vi.fn(() => Promise.resolve({})),
           member: vi.fn(() => Promise.resolve(null)),
@@ -89,6 +94,10 @@ export function createCoreStub<T extends Record<string, unknown> & { rpc?: RpcOv
         timeline: {
           markRead: vi.fn(() => Promise.resolve(null)),
           threadReplies: vi.fn(() => Promise.resolve([])),
+          subscribeThreadSidebar: vi.fn(() =>
+            Promise.resolve({ subscription: 1, sidebar: { pins: [], dismissed: [] } })
+          ),
+          discoverThreads: vi.fn(() => Promise.resolve(null)),
         },
       },
       rpcOverrides

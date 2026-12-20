@@ -55,7 +55,7 @@ import { setBridgedSpace } from '#lib/rooms/bridged-spaces.svelte.js';
 import { withCounts } from '#lib/rooms/summary-fixtures.js';
 import { roomUnread } from '#lib/rooms/unread.js';
 import { switchSpace } from './rail-destinations.js';
-import { saveSpacePath, savedSpacePaths, spaceNavigationHref } from './space-paths.js';
+import { saveSpacePath, savedSpacePaths } from './space-paths.js';
 import { findOrJoinState } from '#lib/ui/find-or-join-state.svelte.js';
 import { reads as mediaImageReads } from './media-image-reads.test-support.js';
 
@@ -64,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   localStorage.clear();
   listed.length = 0;
   goto.mockClear();
@@ -100,6 +101,7 @@ function space(roomId = '!space:example.org', name = 'Space'): RoomListItemView 
     name,
     topic: null,
     topic_html: null,
+    topic_preview: null,
     avatar_url: null,
     is_direct: false,
     direct_targets: [],
@@ -209,6 +211,7 @@ test('shows unread direct rooms as individual avatars', async () => {
     name: 'Alice',
     topic: null,
     topic_html: null,
+    topic_preview: null,
     avatar_url: null,
     is_direct: true,
     direct_targets: [],
@@ -326,23 +329,6 @@ test('outlines every tab but a space avatar', async () => {
   expect(tab('Alpha')).not.toHaveClass('nav-tab-outlined');
 });
 
-test('opens a space on its lobby when there is nothing to restore', () => {
-  expect(
-    spaceNavigationHref(
-      '/space/!space%3Aexample.org',
-      undefined,
-      '/space/!space%3Aexample.org/lobby'
-    )
-  ).toBe('/space/!space%3Aexample.org/lobby');
-  expect(
-    spaceNavigationHref(
-      '/space/!space%3Aexample.org',
-      '/home/!room%3Aexample.org',
-      '/space/!space%3Aexample.org/lobby'
-    )
-  ).toBe('/space/!space%3Aexample.org/lobby');
-});
-
 test('separates the spaces from the tabs above them, only when there are any', async () => {
   const empty = renderRail({ spaces: [], mobile: true });
   await tick();
@@ -384,23 +370,6 @@ test('marks the rooms outside spaces read from their tab', async () => {
   await user.click(screen.getByRole('menuitem', { name: 'common.markAsRead' }));
 
   expect(marked).toEqual(['unspaced']);
-});
-
-test('restores a space to its last desktop route', () => {
-  expect(
-    spaceNavigationHref(
-      '/space/!space%3Aexample.org',
-      '/space/!space%3Aexample.org/!room%3Aexample.org?event=%24event',
-      '/space/!space%3Aexample.org/lobby'
-    )
-  ).toBe('/space/!space%3Aexample.org/!room%3Aexample.org?event=%24event');
-  expect(
-    spaceNavigationHref(
-      '/space/!space%3Aexample.org',
-      '/home/!room%3Aexample.org',
-      '/space/!space%3Aexample.org/lobby'
-    )
-  ).toBe('/space/!space%3Aexample.org/lobby');
 });
 
 test('records the active desktop space route without its event anchor', async () => {
@@ -491,6 +460,18 @@ test('replaces the room behind the drawer when switching tabs from a room on mob
   await user.click(tab('Space'));
 
   expect(goto).toHaveBeenCalledWith(spaceRoom, { replace: true, state: { mobileDrawer: 'open' } });
+});
+
+test('a double tap on a space closes the drawer onto its last room on mobile', async () => {
+  onPhone();
+  rememberSpaceRoom();
+  visit(spaceRoom, { spaceId: '!space:example.org', roomId: '!room:example.org' });
+  renderRail({ spaces: [space()], mobile: true });
+  await tick();
+
+  await user.dblClick(tab('Space'));
+
+  expect(vi.mocked(goto).mock.calls.at(-1)?.[1]?.state).toMatchObject({ mobileDrawer: 'closed' });
 });
 
 test('does not navigate again when the remembered room is already behind the drawer', async () => {
@@ -758,13 +739,6 @@ test('long-pressing a top-level space opens its options menu', async () => {
   await vi.waitFor(() => {
     expect(labels(screen.getAllByRole('menuitem'))).toContain('common.markAsRead');
   });
-});
-
-test('restores the direct tab to its last desktop chat', () => {
-  expect(spaceNavigationHref('/direct', '/direct/!dm%3Aexample.org', '/direct')).toBe(
-    '/direct/!dm%3Aexample.org'
-  );
-  expect(spaceNavigationHref('/direct', '/home/!room%3Aexample.org', '/direct')).toBe('/direct');
 });
 
 test('restores the direct tab to its last chat on mobile', async () => {

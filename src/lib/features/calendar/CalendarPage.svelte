@@ -450,14 +450,18 @@
           size="small"
           variant={mode === 'agenda' ? 'primary' : 'ghost'}
           aria-pressed={mode === 'agenda'}
-          onclick={() => (mode = 'agenda')}>{i18n.t('calendar.viewAgenda')}</Button
+          onclick={() => (mode = 'agenda')}
         >
+          {i18n.t('calendar.viewAgenda')}
+        </Button>
         <Button
           size="small"
           variant={mode === 'month' ? 'primary' : 'ghost'}
           aria-pressed={mode === 'month'}
-          onclick={() => (mode = 'month')}>{i18n.t('calendar.viewMonth')}</Button
+          onclick={() => (mode = 'month')}
         >
+          {i18n.t('calendar.viewMonth')}
+        </Button>
       </div>
       {#if mode === 'agenda'}
         <div class="calendar-segment" role="group" aria-label={i18n.t('calendar.range')}>
@@ -465,14 +469,18 @@
             size="small"
             variant={showPast ? 'ghost' : 'primary'}
             aria-pressed={!showPast}
-            onclick={() => (showPast = false)}>{i18n.t('calendar.upcoming')}</Button
+            onclick={() => (showPast = false)}
           >
+            {i18n.t('calendar.upcoming')}
+          </Button>
           <Button
             size="small"
             variant={showPast ? 'primary' : 'ghost'}
             aria-pressed={showPast}
-            onclick={() => (showPast = true)}>{i18n.t('calendar.past')}</Button
+            onclick={() => (showPast = true)}
           >
+            {i18n.t('calendar.past')}
+          </Button>
         </div>
       {/if}
     </div>
@@ -532,9 +540,9 @@
                 <span class="calendar-cell-number">{new Date(day).getDate()}</span>
                 {#each found.slice(0, CHIPS) as entry (`${entry.item.event_id}:${String(entry.start)}`)}
                   <span class={['calendar-chip', { declined: mineOn(entry) === 'declined' }]}>
-                    {#if !entry.item.all_day}<span class="calendar-chip-time"
-                        >{formatTime(entry.start)}</span
-                      >{/if}
+                    {#if !entry.item.all_day}<span class="calendar-chip-time">
+                        {formatTime(entry.start)}
+                      </span>{/if}
                     {entry.item.title || i18n.t('calendar.untitled')}
                   </span>
                 {/each}
@@ -546,9 +554,9 @@
                   </span>
                 {/if}
                 {#if found.length > CHIPS}
-                  <span class="calendar-more"
-                    >{i18n.t('calendar.more', { count: found.length - CHIPS })}</span
-                  >
+                  <span class="calendar-more">
+                    {i18n.t('calendar.more', { count: found.length - CHIPS })}
+                  </span>
                 {/if}
               </button>
             {/each}
@@ -594,7 +602,9 @@
                   <div class="calendar-event-body">
                     <h3>{item.title || i18n.t('calendar.untitled')}</h3>
                     {#if item.location}
-                      <p class="calendar-event-location">{item.location}</p>
+                      <div class="calendar-event-location">
+                        <FormattedBody html={topicToHtml(item.location)} />
+                      </div>
                     {/if}
                     {#if item.description}
                       <FormattedBody html={topicToHtml(item.description)} />
@@ -912,14 +922,10 @@
     overflow-wrap: anywhere;
   }
 
-  .calendar-event p {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-
   .calendar-event-location {
     color: var(--surface-var-on-container);
     font-size: var(--font-size-small);
+    overflow-wrap: anywhere;
   }
 
   .calendar-event-people {

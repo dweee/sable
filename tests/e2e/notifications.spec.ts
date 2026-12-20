@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import en from '../../src/locales/en.json' with { type: 'json' };
 import { expect, test, GUEST_DISPLAY_NAME } from './fixtures/test';
+import { COLD_BOOT_TIMEOUT } from './pages/AppShell';
 
 type Raised = { title: string; body: string; tag: string };
 
@@ -92,7 +93,7 @@ for (const opened of [false, true]) {
     await setSwitch(page, en.settings.notificationContent, true);
     await app.openRooms();
     await page.reload();
-    await expect(app.primaryNavigation).toBeVisible();
+    await expect(app.primaryNavigation).toBeVisible({ timeout: COLD_BOOT_TIMEOUT });
     await expect(page.locator(`a[href="/rooms/${roomId}"]`)).toBeVisible({ timeout: 30_000 });
 
     const body = `shipped the patch ${String(Date.now())}`;
@@ -101,8 +102,12 @@ for (const opened of [false, true]) {
     await expect
       .poll(
         () =>
-          page.evaluate(() =>
-            window.__e2eNotifications.map(({ title, body }) => ({ title, body }))
+          page.evaluate(
+            (name) =>
+              window.__e2eNotifications
+                .filter(({ title }) => title === name)
+                .map(({ title, body }) => ({ title, body })),
+            roomName
           ),
         { timeout: 40_000 }
       )

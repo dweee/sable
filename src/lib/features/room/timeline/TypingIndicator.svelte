@@ -7,7 +7,10 @@
 
 <script lang="ts">
   import { i18n } from '#lib/i18n.js';
+  import { preferences } from '#lib/settings/preferences.svelte.js';
   import TypingDots from '#lib/ui/primitives/TypingDots.svelte';
+
+  import TypingName from './TypingName.svelte';
 
   interface Props {
     users: readonly TypingUser[];
@@ -30,17 +33,23 @@
   let parts = $derived(label?.split('\u0000') ?? []);
 </script>
 
-<div class="typing" aria-live="polite" role="status">
+<div class="typing" data-sable="typing-indicator" aria-live="polite" role="status">
   {#if label}
     <TypingDots />
-    <span class="label"
-      >{#each parts as part, index (index)}{#if index % 2 === 0}{part}{:else}{@const user =
-            users[Number(part)]}{#if onProfile}<button
+    <span class="label">
+      {#each parts as part, index (index)}{#if index % 2 === 0}{part}{:else}{@const user =
+            users[Number(part)]}{#if preferences.nameColorsEverywhere}<TypingName
+              userId={user.userId}
+              name={user.name ?? user.userId}
+              {onProfile}
+            />{:else if onProfile}<button
               type="button"
               aria-label={i18n.t('timeline.senderProfile', { name: user.name })}
-              onclick={(event) => onProfile(user.userId, event.currentTarget)}>{user.name}</button
-            >{:else}{user.name}{/if}{/if}{/each}</span
-    >
+              onclick={(event) => onProfile(user.userId, event.currentTarget)}
+            >
+              {user.name}
+            </button>{:else}{user.name}{/if}{/if}{/each}
+    </span>
   {/if}
 </div>
 

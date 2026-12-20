@@ -38,10 +38,13 @@ async function nativeFix(timeoutMs: number): Promise<FixResult> {
 
     const { coords } = await getCurrentPosition({
       timeout: timeoutMs,
-      enableHighAccuracy: false,
+      enableHighAccuracy: true,
       maximumAge: 0,
     });
-    return { kind: 'fix', fix: { latitude: coords.latitude, longitude: coords.longitude } };
+    return {
+      kind: 'fix',
+      fix: { latitude: coords.latitude, longitude: coords.longitude },
+    };
   } catch (error) {
     console.debug('[sable location] the native fix failed', error);
     return { kind: 'unavailable' };
@@ -52,12 +55,18 @@ function webFix(timeoutMs: number): Promise<FixResult> {
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
-        resolve({ kind: 'fix', fix: { latitude: coords.latitude, longitude: coords.longitude } });
+        resolve({
+          kind: 'fix',
+          fix: {
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+          },
+        });
       },
       (error) => {
         resolve({ kind: error.code === error.PERMISSION_DENIED ? 'denied' : 'unavailable' });
       },
-      { timeout: timeoutMs, enableHighAccuracy: false }
+      { timeout: timeoutMs, enableHighAccuracy: true }
     );
   });
 }

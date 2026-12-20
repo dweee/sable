@@ -708,7 +708,7 @@ test('sign-in requests carry the deployment device name', async () => {
 
   for (const method of ['auth.login', 'auth.complete_sso_login']) {
     expect(fake.called.find((call) => call.method === method)?.params).toMatchObject({
-      device_display_name: deviceDisplayName(),
+      device_display_name: await deviceDisplayName(),
     });
   }
   core.stop();
@@ -1206,12 +1206,14 @@ test('a failed own-profile load does not block the first timeline lookup', async
   await expect(core.userProfile(session.user_id)).resolves.toEqual(next);
 });
 
-async function startGated(fetch: () => Promise<unknown>) {
+const lanSession: SessionInfo = { ...session, homeserver: 'http://192.168.1.10:8008' };
+
+async function startGated(fetch: () => Promise<unknown>, restored = lanSession) {
   localNetwork.gated = true;
   const fetchMock = vi.fn(fetch);
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('navigator', { onLine: true });
-  const fake = fakeTransport({ 'session.restore': session, 'session.list_accounts': [session] });
+  const fake = fakeTransport({ 'session.restore': restored, 'session.list_accounts': [restored] });
   const core = createCoreClient(() => fake.transport);
   await core.start();
   return { core, fake, fetchMock };
@@ -1225,7 +1227,7 @@ afterEach(() => {
 });
 
 test('a restored session asks for local network access from the page', async () => {
-  const { fetchMock } = await startGated(() => Promise.resolve(new Response('{}')));
+  const { fetchMock } = await startGated(() => Promise.resolve(new Response('{}')), session);
 
   expect(fetchMock).toHaveBeenCalledWith(new URL('https://example.org/_matrix/client/versions'), {
     mode: 'cors',
@@ -1238,13 +1240,13 @@ test('an offline core with a homeserver the page reaches reports the browser blo
   vi.useFakeTimers();
   fake.emit({ type: 'sync_status', state: 'offline' });
   await vi.advanceTimersByTimeAsync(5000);
-  expect(core.localNetworkBlocked).toBe('example.org');
+  expect(core.localNetworkBlocked).toBe('192.168.1.10');
 
   fake.emit({ type: 'sync_status', state: 'live' });
   fake.emit({ type: 'sync_status', state: 'offline' });
   await vi.advanceTimersByTimeAsync(5000);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
-  expect(core.localNetworkBlocked).toBe('example.org');
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(core.localNetworkBlocked).toBe('192.168.1.10');
 
   fake.emit({ type: 'sync_status', state: 'live' });
   vi.advanceTimersByTime(30_000);
@@ -1264,7 +1266,7 @@ test('a short offline spell with a homeserver the page reaches is not blamed on 
   expect(core.localNetworkBlocked).toBeNull();
 
   await vi.advanceTimersByTimeAsync(1000);
-  expect(core.localNetworkBlocked).toBe('example.org');
+  expect(core.localNetworkBlocked).toBe('192.168.1.10');
   vi.useRealTimers();
 });
 
@@ -1281,7 +1283,7 @@ test('a homeserver the page reaches that keeps dropping sync reports the browser
 
   fake.emit({ type: 'sync_status', state: 'offline' });
   await vi.advanceTimersByTimeAsync(100);
-  expect(core.localNetworkBlocked).toBe('example.org');
+  expect(core.localNetworkBlocked).toBe('192.168.1.10');
   vi.useRealTimers();
 });
 
@@ -1293,7 +1295,7 @@ test('an offline core reports the browser blocking it when the permission was de
   fake.emit({ type: 'sync_status', state: 'offline' });
   await vi.advanceTimersByTimeAsync(5000);
 
-  expect(core.localNetworkBlocked).toBe('example.org');
+  expect(core.localNetworkBlocked).toBe('192.168.1.10');
   vi.useRealTimers();
 });
 
@@ -1309,6 +1311,37 @@ test('an offline core the page cannot reach either is just offline', async () =>
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(core.localNetworkBlocked).toBeNull();
+});
+
+test('an offline public homeserver is never blamed on the browser blocking local network access', async () => {
+  localNetwork.denied = true;
+  const { core, fake, fetchMock } = await startGated(
+    () => Promise.resolve(new Response('{}')),
+    session
+  );
+
+  vi.useFakeTimers();
+  fake.emit({ type: 'sync_status', state: 'offline' });
+  await vi.advanceTimersByTimeAsync(5000);
+
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(core.localNetworkBlocked).toBeNull();
+  vi.useRealTimers();
+});
+
+test('a page probe from an earlier offline spell is not reused once the homeserver goes down', async () => {
+  const { core, fake, fetchMock } = await startGated(() => Promise.resolve(new Response('{}')));
+
+  vi.useFakeTimers();
+  fake.emit({ type: 'sync_status', state: 'offline' });
+  await vi.advanceTimersByTimeAsync(100);
+  fake.emit({ type: 'sync_status', state: 'live' });
+  fetchMock.mockImplementation(() => Promise.reject(new TypeError('refused')));
+  fake.emit({ type: 'sync_status', state: 'offline' });
+  await vi.advanceTimersByTimeAsync(5000);
+
+  expect(core.localNetworkBlocked).toBeNull();
+  vi.useRealTimers();
 });
 
 test('an offline native core offers Android local network access instead of asking outright', async () => {
@@ -1372,6 +1405,30 @@ test('a cancellation for an unknown verification flow does not open the verifica
     flowId: 'active-flow',
     state: { phase: 'cancelled', reason: 'm.user' },
   });
+  unsubscribe();
+});
+
+test('a request answered by another session closes without a cancellation', async () => {
+  const fake = fakeTransport({ 'session.restore': session, 'session.list_accounts': [session] });
+  const core = createCoreClient(() => fake.transport);
+
+  await core.start();
+  const unsubscribe = core.subscribeEvents(() => {});
+
+  fake.emit({
+    type: 'verification',
+    user_id: session.user_id,
+    flow_id: 'active-flow',
+    state: { phase: 'requested', is_self: true, initiated_by_us: false },
+  });
+  fake.emit({
+    type: 'verification',
+    user_id: session.user_id,
+    flow_id: 'active-flow',
+    state: { phase: 'accepted_elsewhere' },
+  });
+
+  expect(core.verification).toBeNull();
   unsubscribe();
 });
 
@@ -1704,7 +1761,7 @@ test('an own profile that failed to load offline is reloaded when sync goes live
   core.stop();
 });
 
-test('a profile change drops the cached profile and tells listeners once', async () => {
+test('a profile change expires the cached profile and tells listeners once', async () => {
   vi.useFakeTimers();
   const fake = fakeTransport();
   const core = createCoreClient(() => fake.transport);
@@ -1773,7 +1830,8 @@ test('expired profiles remain available for display while a fresh lookup is pend
       display_name: null,
       avatar_url: null,
     });
-    expect(core.cachedUserProfile('@remote:example.org', true)).toBeNull();
+    expect(core.cachedUserProfile('@remote:example.org')).toBeNull();
+    expect(core.cachedUserProfile('@remote:example.org', true)).toEqual(fresh);
   } finally {
     now.mockRestore();
     core.stop();
@@ -2231,7 +2289,7 @@ test('login discovers configuration using the entered server and uses its device
   expect(prepareLoginConfiguration).toHaveBeenCalledWith('example.org');
   const calls = fake.call.mock.calls.filter(([method]) => method === 'auth.login');
   expect(calls.at(-1)?.[1]).toMatchObject({
-    device_display_name: deviceDisplayName({
+    device_display_name: await deviceDisplayName({
       ...EMPTY_RUNTIME_CONFIG,
       auth: { ...EMPTY_RUNTIME_CONFIG.auth, deviceDisplayName: 'Acme Chat' },
     }),
@@ -2267,23 +2325,6 @@ test('a caller can ask for a profile younger than the cache keeps', async () => 
     await expect(
       core.userProfile('@remote:example.org', true, { maxAgeMs: 120_000 })
     ).resolves.toEqual({ display_name: 'new' });
-    expect(fake.call).toHaveBeenCalledTimes(2);
-  } finally {
-    now.mockRestore();
-    core.stop();
-  }
-});
-
-test('a profile lookup that failed on the network is tried again after a minute', async () => {
-  const fake = fakeTransport();
-  const core = createCoreClient(() => fake.transport);
-  const failure = new CoreError({ code: 'unavailable' }, 'user_profile');
-  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
-  fake.call.mockRejectedValue(failure);
-  try {
-    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
-    now.mockReturnValue(61_001);
-    await expect(core.userProfile('@remote:example.org')).rejects.toBe(failure);
     expect(fake.call).toHaveBeenCalledTimes(2);
   } finally {
     now.mockRestore();

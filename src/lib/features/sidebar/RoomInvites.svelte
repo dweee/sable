@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from '$app/paths';
   import { mediaPreviewSettings } from '#lib/settings/media-previews.svelte.js';
   import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
   import XIcon from 'phosphor-svelte/lib/XIcon';
@@ -6,8 +7,7 @@
   import type { RoomListItemView } from '#src/generated/protocol';
 
   import { useCoreClient } from '#lib/core/context.js';
-  import { DisplayNames } from '#lib/features/inbox/display-names.svelte.js';
-  import { inviter } from '#lib/features/inbox/inbox.js';
+  import { inviter, profileName } from '#lib/features/inbox/inbox.js';
   import { i18n } from '#lib/i18n.js';
   import { InviteActions } from '#lib/rooms/invites.svelte.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -24,9 +24,12 @@
   const core = useCoreClient();
   const roomList = useRoomList();
   const answers = new InviteActions(core, roomList);
-  const names = new DisplayNames(core);
-  $effect(() => core.onProfileChanged(names.forget));
   const headingId = $props.id();
+
+  function inviteHref(roomId: string): string {
+    const query = new URLSearchParams({ tab: 'invites', room: roomId });
+    return `${resolve('/(app)/inbox')}?${query}`;
+  }
 </script>
 
 {#if invites.length > 0 && !collapsed}
@@ -41,25 +44,28 @@
         {@const from = inviter(invite)}
         {@const busy = answers.isAnswering(invite.room_id)}
         <li>
-          <Avatar
-            class="invite-icon"
-            id={invite.room_id}
-            src={mediaPreviewSettings.inviteAvatars === 'on' ? invite.avatar_url : null}
-            {name}
-          />
-          <span class="invite-text">
-            <Tooltip label={name}>
-              {#snippet trigger({ props })}
-                <span {...props} class="invite-name">{name}</span>
-              {/snippet}
-            </Tooltip>
-            {#if from}
-              <span class="invite-from">
-                {i18n.t('inbox.invitedBy', { name: names.name(from) })}
-              </span>
-              <span class="invite-from">{from}</span>
-            {/if}
-          </span>
+          <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- inviteHref() resolves the route itself -->
+          <a class="invite-open" href={inviteHref(invite.room_id)}>
+            <Avatar
+              class="invite-icon"
+              id={invite.room_id}
+              src={mediaPreviewSettings.inviteAvatars === 'on' ? invite.avatar_url : null}
+              {name}
+            />
+            <span class="invite-text">
+              <Tooltip label={name}>
+                {#snippet trigger({ props })}
+                  <span {...props} class="invite-name">{name}</span>
+                {/snippet}
+              </Tooltip>
+              {#if from}
+                <span class="invite-from">
+                  {i18n.t('inbox.invitedBy', { name: profileName(core, from) })}
+                </span>
+                <span class="invite-from">{from}</span>
+              {/if}
+            </span>
+          </a>
           <div class="invite-actions">
             <Tooltip label={i18n.t('room.inviteAcceptLabel', { room: name })}>
               {#snippet trigger({ props })}
@@ -157,6 +163,17 @@
 
   li:hover {
     background: var(--bg-container-hover);
+  }
+
+  .invite-open {
+    align-items: center;
+    align-self: stretch;
+    color: inherit;
+    display: flex;
+    flex: 1;
+    gap: var(--space-200);
+    min-width: 0;
+    text-decoration: none;
   }
 
   .invite-actions {

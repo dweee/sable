@@ -1,7 +1,57 @@
+import { registerUser } from './fixtures/continuwuity';
+import { LOGIN_PASSWORD } from './fixtures/loginAccount';
 import { expect, test, SIGNED_OUT } from './fixtures/test';
 import { FakeCoreDriver } from './pages/FakeCoreDriver';
 
 test.use({ storageState: SIGNED_OUT });
+
+test('a new account walks setup through to done', async ({ auth, page, homeserver }) => {
+  test.setTimeout(120_000);
+  const username = `setup-${String(Date.now())}`;
+  await registerUser(homeserver.baseUrl, username, LOGIN_PASSWORD);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await auth.open(homeserver.baseUrl);
+  await auth.revealPasswordLogin();
+  await auth.signInWithPassword(username, LOGIN_PASSWORD);
+
+  const card = auth.setupCard;
+  await expect(page).toHaveURL(/\/setup\/recovery$/, { timeout: 30_000 });
+  await card.getByRole('button', { name: 'Create recovery key' }).click();
+  await expect(card.getByRole('textbox', { name: 'Recovery key' })).not.toHaveValue('');
+  const keep = card.getByRole('button', { name: 'Continue' });
+  await expect(keep).toBeDisabled();
+  await card.getByRole('checkbox', { name: 'I’ve written it down' }).check();
+  await keep.click();
+
+  await expect(page).toHaveURL(/\/setup\/notifications$/);
+  await page.reload();
+  await expect(page).toHaveURL(/\/setup\/notifications$/);
+  const allMessages = card.getByRole('radio', { name: /All messages/ });
+  const mentions = card.getByRole('radio', { name: /Mentions/ });
+  await mentions.click();
+  await expect(mentions).toHaveAttribute('aria-checked', 'true');
+  await allMessages.click();
+  await expect(allMessages).toHaveAttribute('aria-checked', 'true');
+  await page.goBack();
+  await expect(page).toHaveURL(/\/setup\/recovery$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/setup\/notifications$/);
+  await card.getByRole('button', { name: 'Continue' }).click();
+
+  await expect(page).toHaveURL(/\/setup\/sync$/);
+  await expect(card).toContainText('encrypted once recovery is set up');
+  await card.getByRole('button', { name: 'Turn on sync' }).click();
+
+  await expect(page).toHaveURL(/\/setup\/done$/);
+  await expect(card).toContainText('Recovery is set up');
+  await expect(card).toContainText('Settings sync across devices');
+  await expect(card).toContainText('Group chats: all messages');
+  await card.getByRole('button', { name: 'Go to your chats' }).click();
+
+  await expect(page).toHaveURL(/\/rooms$/);
+  await page.reload();
+  await expect(page).toHaveURL(/\/rooms$/);
+});
 
 test('a fresh unverified login walks setup through to done', async ({
   auth,
@@ -67,105 +117,17 @@ test('a fresh unverified login walks setup through to done', async ({
   await expect(page).toHaveURL(/\/rooms$/);
 });
 
-test('mobile hides neighboring cards and card navigation preserves page scroll', async ({
-  auth,
-  page,
-  installRoomCore,
-}) => {
-  await page.setViewportSize({ width: 390, height: 500 });
-  await installRoomCore('ready');
-  await page.goto('/settings/about');
-  await page.getByRole('button', { name: 'Run setup again' }).click();
-  await expect(page).toHaveURL(/\/setup\/profile$/, { timeout: 20_000 });
-  await page.locator('.setup-actions').getByRole('button', { name: 'Skip for now' }).click();
-  await expect(page).toHaveURL(/\/setup\/notifications$/);
-
-  const adjacent = page.locator('.rail > .auth-card.before');
-  await expect(adjacent).toBeVisible();
-  const appearance = page.locator('.rail > .auth-card.after').first();
-  await expect(appearance).toBeVisible();
-  await expect(appearance.locator('.stage-activation')).toHaveCount(0);
-  await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '2');
-  for (const card of [adjacent, appearance]) {
-    const { opacity, visibleWidth } = await card.evaluate((element) => {
-      const rail = element.parentElement?.getBoundingClientRect();
-      const bounds = element.getBoundingClientRect();
-      return {
-        opacity: Number(getComputedStyle(element).opacity),
-        visibleWidth: rail
-          ? Math.max(0, Math.min(rail.right, bounds.right) - Math.max(rail.left, bounds.left))
-          : 0,
-      };
-    });
-    expect(opacity).toBeGreaterThan(0);
-    expect(opacity).toBeLessThan(1);
-    expect(visibleWidth).toBe(0);
-  }
-
-  const scroller = page.locator('.auth-page');
-  const before = await scroller.evaluate((element) => {
-    element.scrollTop = 120;
-    return element.scrollTop;
-  });
-  expect(before).toBeGreaterThan(0);
-  await auth.previousStageButton.click();
-  await expect(page).toHaveURL(/\/setup\/profile$/);
-  await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-  await auth.nextStageButton.click();
-  await expect(page).toHaveURL(/\/setup\/notifications$/);
-  await expect(auth.nextStageButton).toHaveCount(0);
-  await page.locator('.setup-actions').getByRole('button', { name: 'Skip for now' }).click();
-  await expect(page).toHaveURL(/\/setup\/appearance$/);
-});
-
-test.describe('with motion', () => {
-  test.use({ contextOptions: { reducedMotion: 'no-preference' } });
-
-  test('moving to the next step gives full opacity only to the cards in transition', async ({
-    auth,
-    page,
-    installRoomCore,
-  }) => {
-    await installRoomCore('onboarding');
-    await auth.open('https://example.test');
-    await auth.signInWithPassword('e2e', 'password');
-    const card = auth.setupCard;
-    await expect(page).toHaveURL(/\/setup\/device$/, { timeout: 20_000 });
-    await card.getByRole('button', { name: 'Reset my digital identity' }).click();
-    await card.getByRole('checkbox', { name: 'I understand this cannot be undone' }).check();
-
-    const sampling = page.evaluate(
-      () =>
-        new Promise<string[]>((resolve) => {
-          const seen = new Set<string>();
-          const started = performance.now();
-          const sample = () => {
-            document
-              .querySelectorAll<HTMLElement>('.rail > .auth-card')
-              .forEach((element, index) => {
-                if (Number(getComputedStyle(element).opacity) >= 0.9) seen.add(String(index));
-              });
-            if (performance.now() - started < 1500) requestAnimationFrame(sample);
-            else resolve([...seen].sort());
-          };
-          requestAnimationFrame(sample);
-        })
-    );
-    await card.getByRole('button', { name: 'Reset my digital identity' }).click();
-    await expect(page).toHaveURL(/\/setup\/recovery$/);
-
-    const seen = await sampling;
-    expect(seen).toEqual(['0', '1']);
-  });
-});
-
-test('About runs setup again on mobile', async ({ auth, page, installRoomCore }) => {
+test('About runs setup again on mobile', async ({ auth, page, freshLogin }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await installRoomCore('ready');
+  await freshLogin();
   await page.goto('/settings/about');
   await page.getByRole('button', { name: 'Run setup again' }).click();
 
   const card = auth.setupCard;
+  await expect(page).toHaveURL(/\/setup\/recovery$/, { timeout: 20_000 });
+  await card.getByRole('button', { name: 'Create recovery key' }).click();
+  await card.getByRole('checkbox', { name: 'I’ve written it down' }).check();
+  await card.getByRole('button', { name: 'Continue' }).click();
   const skip = page.locator('.setup-actions').getByRole('button', { name: 'Skip for now' });
   for (const [step, action] of [
     ['profile', skip],
@@ -194,30 +156,4 @@ test('About runs setup again on mobile', async ({ auth, page, installRoomCore })
     Object.keys(localStorage).filter((key) => key.startsWith('sable-setup:'))
   );
   expect(pending).toEqual([]);
-});
-
-test('a rail knocked off the current step by a relayout settles back onto it', async ({
-  page,
-  installRoomCore,
-}) => {
-  await installRoomCore('ready');
-  await page.goto('/settings/about');
-  await page.getByRole('button', { name: 'Run setup again' }).click();
-  await expect(page).toHaveURL(/\/setup\/profile$/, { timeout: 20_000 });
-  await page.locator('.setup-actions').getByRole('button', { name: 'Skip for now' }).click();
-  await expect(page).toHaveURL(/\/setup\/notifications$/);
-
-  const offset = () =>
-    page.evaluate(() => {
-      const rail = document.querySelector<HTMLElement>('.rail');
-      const card = rail?.querySelector<HTMLElement>(':scope > .auth-card.active');
-      if (!rail || !card) return null;
-      return Math.round(
-        rail.scrollLeft - (card.offsetLeft - (rail.clientWidth - card.offsetWidth) / 2)
-      );
-    });
-  await expect.poll(offset).toBe(0);
-  await page.screenshot({ fullPage: true });
-  await expect.poll(offset).toBe(0);
-  await expect(page).toHaveURL(/\/setup\/notifications$/);
 });

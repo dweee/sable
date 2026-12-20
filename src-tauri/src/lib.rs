@@ -7,12 +7,15 @@ mod android_secrets;
 #[cfg(target_os = "android")]
 mod cold_push;
 mod debug_log;
+#[cfg(any(mobile, test))]
+mod device;
 #[cfg(target_os = "ios")]
 // Objective-C bindings expose PhotoKit calls as unsafe; keep that exception out
 // of the Rust-only application code.
 #[expect(unsafe_code, reason = "FFI call")]
 mod ios;
 mod map_tiles;
+mod media_scheme;
 #[cfg(target_os = "android")]
 mod mobile;
 #[cfg(mobile)]
@@ -193,8 +196,7 @@ impl Carried for Request<'_> {
 }
 
 async fn carried_attachment(core: &Arc<Core>, request: &impl Carried) -> Result<(), RpcError> {
-    core.send_attachment(request.metadata()?, request.bytes()?)
-        .await
+    Box::pin(core.send_attachment(request.metadata()?, request.bytes()?)).await
 }
 
 async fn carried_upload(core: &Arc<Core>, request: &impl Carried) -> Result<String, RpcError> {
@@ -467,6 +469,22 @@ fn refuse_without_keyring(app: &tauri::App<tauri::Wry>, error: &str) {
         });
 }
 
+#[cfg(any(target_os = "android", test))]
+fn navigates_inside_app(url: &tauri::Url, dev_host: Option<&str>) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return true;
+    }
+    url.host_str().is_some_and(|host| {
+        host == "localhost" || host.ends_with(".localhost") || Some(host) == dev_host
+    })
+}
+
+#[cfg(target_os = "android")]
+fn dev_url_host(app: &AppHandle<tauri::Wry>) -> Option<String> {
+    let dev_url = app.config().build.dev_url.as_ref()?;
+    tauri::is_dev().then(|| dev_url.host_str().map(str::to_owned))?
+}
+
 fn setup(app: &mut tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Error>> {
     // Before any window, so no page asks a core that never started.
     #[cfg(not(target_os = "android"))]
@@ -477,7 +495,26 @@ fn setup(app: &mut tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Err
     for config in &app.config().app.windows {
         let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?;
         #[cfg(target_os = "android")]
-        let builder = builder.on_navigation(|url| url.as_str().parse::<tauri::http::Uri>().is_ok());
+        let builder = {
+            let handle = app.handle().clone();
+            let dev_host = dev_url_host(&handle);
+            builder.on_navigation(move |url| {
+                if url.as_str().parse::<tauri::http::Uri>().is_err() {
+                    return false;
+                }
+                if navigates_inside_app(url, dev_host.as_deref()) {
+                    return true;
+                }
+                // The opener waits on this UI thread, so opening from here deadlocks.
+                let (handle, url) = (handle.clone(), url.to_string());
+                std::thread::spawn(move || {
+                    if let Err(error) = handle.opener().open_url(&url, None::<String>) {
+                        log::warn!("could not open {url} externally: {error}");
+                    }
+                });
+                false
+            })
+        };
         builder.build()?;
     }
     // GeolocationPlugin.onPause reads state that only its load() sets, and tauri loads a plugin
@@ -541,6 +578,7 @@ fn setup(app: &mut tauri::App<tauri::Wry>) -> Result<(), Box<dyn std::error::Err
     if let Some(window) = app.get_webview_window("main") {
         ios::hide_form_accessory_bar(&window);
         ios::relayout_on_keyboard_hide(&window);
+        ios::render_at_display_rate(&window);
     }
 
     map_tiles::cleanup_cache(app.handle());
@@ -645,7 +683,12 @@ async fn set_open_conversation(
 ) {
     #[cfg(target_os = "android")]
     notifications::set_open_conversation(&app, user_id.as_deref(), room_id.as_deref()).await;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = user_id;
+        ios::set_handoff_room(&app, room_id);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let _ = (app, user_id, room_id);
 }
 
@@ -702,6 +745,8 @@ fn spawn_event_pump<R: tauri::Runtime>(
 ) {
     tauri::async_runtime::spawn(async move {
         let mut batch = Vec::new();
+        #[cfg(target_os = "ios")]
+        let mut sharing = sable_core::protocol::SearchPeerState::Off;
         while events.recv_many(&mut batch, EVENT_BATCH_LIMIT).await > 0 {
             let showing: Vec<_> = batch
                 .iter()
@@ -719,6 +764,23 @@ fn spawn_event_pump<R: tauri::Runtime>(
                 {
                     sentry::capture_failure(log_id, context, report);
                 }
+            }
+            #[cfg(target_os = "ios")]
+            for event in &batch {
+                if let CoreEvent::SearchSharing { sharing: view } = event
+                    && view.state != sharing
+                {
+                    sharing = view.state;
+                    ios::sentry_note(&format!("search sharing {sharing:?}"));
+                }
+            }
+            #[cfg(target_os = "android")]
+            if let Some(uploads) = batch.iter().rev().find_map(|event| match event {
+                CoreEvent::UploadsChanged { uploads } => Some(*uploads),
+                _ => None,
+            }) && let Err(error) = mobile::keep_uploads_alive(uploads)
+            {
+                tracing::warn!(%error, "upload service not updated");
             }
             event_sink.send(std::mem::take(&mut batch));
 
@@ -784,6 +846,7 @@ fn with_platform_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
     let builder = builder.plugin(tauri_plugin_geolocation::init());
 
     let builder = builder
+        .plugin(tauri_plugin_biometric::init())
         .plugin(tauri_plugin_sharekit::init())
         .plugin(tauri_plugin_native_audio::init());
 
@@ -833,6 +896,10 @@ fn app_builder(sentry_client: Option<&::sentry::Client>) -> tauri::Builder<tauri
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notifications::init())
         .register_asynchronous_uri_scheme_protocol(map_tiles::TILE_URI_SCHEME, map_tiles::respond)
+        .register_asynchronous_uri_scheme_protocol(
+            media_scheme::MEDIA_URI_SCHEME,
+            media_scheme::respond,
+        )
         .on_page_load(|webview, payload| {
             if payload.event() != tauri::webview::PageLoadEvent::Started {
                 return;
@@ -867,6 +934,7 @@ pub fn run() {
             call,
             subscribe_events,
             fetch_media,
+            media_scheme::media_url,
             forget_media,
             import_persona_avatar,
             send_attachment,
@@ -919,6 +987,14 @@ pub fn run() {
             ios::share_url,
             #[cfg(target_os = "ios")]
             ios::top_bar_insets,
+            #[cfg(target_os = "ios")]
+            ios::reverse_geocode,
+            #[cfg(target_os = "ios")]
+            ios::search_places,
+            #[cfg(target_os = "android")]
+            mobile::reverse_geocode,
+            #[cfg(target_os = "android")]
+            mobile::search_places,
             #[cfg(target_os = "android")]
             mobile::open_in_app_auth_url,
             #[cfg(target_os = "android")]
@@ -935,6 +1011,8 @@ pub fn run() {
             ios::set_keep_screen_on,
             #[cfg(target_os = "ios")]
             ios::set_badge_count,
+            #[cfg(target_os = "ios")]
+            ios::set_app_lock_cover,
             #[cfg(target_os = "android")]
             mobile::copy_image_to_clipboard,
             #[cfg(target_os = "android")]
@@ -950,7 +1028,11 @@ pub fn run() {
             #[cfg(target_os = "android")]
             mobile::set_keep_screen_on,
             #[cfg(target_os = "android")]
-            mobile::set_window_background
+            mobile::set_window_background,
+            #[cfg(target_os = "android")]
+            mobile::set_app_lock_cover,
+            #[cfg(mobile)]
+            device::device_model
         ])
         .build(tauri::generate_context!())
     {
@@ -985,7 +1067,10 @@ fn hang_up_before_exit(app: &AppHandle<tauri::Wry>) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let core = state.core.clone();
+    hang_up_calls(&state.core);
+}
+
+fn hang_up_calls(core: &Arc<Core>) {
     let ended = tauri::async_runtime::block_on(async {
         tokio::time::timeout(EXIT_HANGUP_TIMEOUT, core.end_all_calls()).await
     });
@@ -1001,6 +1086,22 @@ mod tests {
     use super::EventSink;
     use sable_core::protocol::CoreEvent;
     use tauri::ipc::{Channel, InvokeResponseBody};
+
+    #[test]
+    fn only_the_app_and_its_schemes_navigate_in_place() {
+        let inside = |url: &str, dev: Option<&str>| {
+            super::navigates_inside_app(&tauri::Url::parse(url).unwrap(), dev)
+        };
+        assert!(inside("http://tauri.localhost/#/room", None));
+        assert!(inside("https://tauri.localhost/", None));
+        assert!(inside("http://sable-media.localhost/x", None));
+        assert!(inside("blob:http://tauri.localhost/1", None));
+        assert!(inside("about:blank", None));
+        assert!(inside("http://192.168.1.5:3000/", Some("192.168.1.5")));
+        assert!(!inside("https://www.youtube.com/watch?v=x", None));
+        assert!(!inside("https://localhost.evil.example/", None));
+        assert!(!inside("http://192.168.1.5:3000/", None));
+    }
 
     #[test]
     fn replaces_the_event_channel_after_a_frontend_reload() {

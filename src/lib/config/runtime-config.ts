@@ -14,8 +14,10 @@ export type HomeserversConfig = {
 };
 
 export type CallsConfig = v.InferOutput<typeof CallsSchema>;
+export type CodeHighlightConfig = v.InferOutput<typeof CodeHighlightSchema>;
 export type SupporterConfig = v.InferOutput<typeof SupporterSchema>;
 export type EmbedsConfig = v.InferOutput<typeof EmbedsSchema>;
+export type GeocodingConfig = v.InferOutput<typeof GeocodingSchema>;
 export type BrandingConfig = v.InferOutput<typeof BrandingSchema>;
 export type LinksConfig = v.InferOutput<typeof LinksSchema>;
 export type AuthPolicyConfig = v.InferOutput<typeof AuthSchema>;
@@ -115,7 +117,11 @@ const AuthSchema = v.object({
 });
 
 const EmbedsSchema = v.object({ serviceUrl: OptionalHttpService });
+const GeocodingSchema = v.object({ serviceUrl: OptionalHttpService });
 const CallsSchema = v.object({ livekitServiceUrl: Text });
+const CodeHighlightSchema = v.object({
+  grammarsUrl: v.fallback(v.nullable(HttpService), 'https://cdn.jsdelivr.net/npm'),
+});
 const StunUrl = v.pipe(NonBlankText, v.regex(/^stuns?:/));
 const SearchSharingSchema = v.object({
   stunServers: v.fallback(v.array(StunUrl), ['stun:stun.sable.moe:3478']),
@@ -126,7 +132,9 @@ export const RuntimeSchema = v.pipe(
     supporterAwards: v.fallback(v.nullable(SupporterSchema), null),
     gifs: v.fallback(GifsSchema, v.parse(GifsSchema, {})),
     embeds: v.fallback(EmbedsSchema, v.parse(EmbedsSchema, {})),
+    geocoding: v.fallback(GeocodingSchema, v.parse(GeocodingSchema, {})),
     calls: v.fallback(CallsSchema, v.parse(CallsSchema, {})),
+    codeHighlight: v.fallback(CodeHighlightSchema, v.parse(CodeHighlightSchema, {})),
     searchSharing: v.fallback(SearchSharingSchema, v.parse(SearchSharingSchema, {})),
     homeserverList: TextList,
     allowCustomHomeservers: v.fallback(v.boolean(), BUILT_IN_HOMESERVERS.allowCustom),
@@ -149,11 +157,13 @@ export const RuntimeSchema = v.pipe(
     return {
       push: source.pushNotificationDetails,
       embeds: source.embeds,
+      geocoding: source.geocoding,
       supporter: source.supporterAwards,
       gifs: source.gifs,
       homeservers: withDefaultAt(homeservers, source.defaultHomeserver),
       exploreServers: source.featuredCommunities.servers,
       calls: source.calls,
+      codeHighlight: source.codeHighlight,
       searchSharing: source.searchSharing,
       disableAccountSwitcher: source.disableAccountSwitcher,
       settingsDefaults: source.settingsDefaults,

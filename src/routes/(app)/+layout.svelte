@@ -40,6 +40,7 @@
     backToRoomList,
     contextSearchPath,
     createRoomPath,
+    revealRoomListOnBack,
     trackRouteFocus,
   } from '#lib/features/room/room-navigation.js';
   import { MESSAGE_SEARCH_FIELD_ID } from '#lib/features/search/message-search.svelte.js';
@@ -53,6 +54,7 @@
   import { supporter } from '#lib/supporter/supporter.svelte.js';
   import { PresenceStore, providePresenceStore } from '#lib/rooms/presence.svelte.js';
   import { afterNavigate, goto, onNavigate } from '$app/navigation';
+  import { uploadProgress } from '#lib/platform/upload-progress.js';
   import { tabTransition } from '#lib/ui/tab-transition.js';
   import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
   import { resolve } from '$app/paths';
@@ -63,7 +65,7 @@
   import { resetUrlPreviews } from '#lib/features/room/media/link-preview-cache.js';
   import { rememberAfterLogin } from '#lib/auth/after-login.js';
   import { hasPendingSetup } from '#lib/features/auth/setup/setup-record.js';
-  import { readText } from '#lib/platform/local-json.js';
+  import { readText, writeText } from '#lib/platform/local-json.js';
   import { watchSearchPeers } from '#lib/search/search-peer.js';
   import { runtimeConfig } from '#lib/config/runtime-config.js';
   import {
@@ -82,7 +84,10 @@
   import { watchNetworkConditions } from '#lib/platform/network-conditions.js';
   import { isNativeMobile } from '#lib/platform/os.js';
   import { setUnreadBadge } from '#lib/platform/badge.js';
-  import { keepStorage } from '#lib/platform/persistent-storage.js';
+  import { holdDisplayAwake } from '#lib/platform/display-awake.js';
+  import { setShellMenu, watchShellActions } from '#lib/platform/shell-actions.js';
+  import type { ShellAction, ShellMenuEntry } from '#lib/platform/shell-action-types.js';
+  import { keepStorage, storageDegradation } from '#lib/platform/persistent-storage.js';
   import { electronBridge, type ScreenShareCandidate } from '#lib/platform/electron.js';
   import { type FaviconState, faviconState, setFavicon } from '#lib/ui/favicon.js';
   import { faviconUrl } from '#lib/deployment/brand.js';
@@ -131,6 +136,8 @@
     type SystemAnswer,
   } from '#lib/features/call/incoming-calls.svelte.js';
   import { CallSession, provideCallSession } from '#lib/features/call/call-session.svelte.js';
+  import { redact } from '#lib/privacy/redact.js';
+  import { streamerMode, watchCaptureApps } from '#lib/privacy/streamer-mode.svelte.js';
   import { SystemCalls } from '#lib/features/call/system-calls.svelte.js';
   import {
     effectiveVolume,
@@ -193,6 +200,9 @@
   $effect(() => {
     roomList.setOptions(roomListOptions());
   });
+  $effect(() => {
+    uploadProgress.report(core.uploads ?? { loaded: 0, total: 0, failed: false });
+  });
   const spaceSidebar = new SpaceSidebar();
   provideSpaceSidebar(spaceSidebar);
   const openRoomSearch = new OpenRoomSearch();
@@ -218,9 +228,21 @@
   provideCallSession(callSession);
   onMount(() => registerDesktopCallShortcuts(callSession));
   $effect(() => {
+    streamerMode.setCallShare(
+      callSession.transport.connection === 'connected' && callSession.transport.screenShareEnabled
+    );
+  });
+  $effect(() => {
+    if (preferences.streamerModeAuto) return watchCaptureApps();
+  });
+  $effect(() => {
     if (!callSession.active) return;
     setKeepScreenOn(true);
-    return () => setKeepScreenOn(false);
+    const releaseDisplay = holdDisplayAwake();
+    return () => {
+      setKeepScreenOn(false);
+      releaseDisplay();
+    };
   });
   $effect(() => {
     void callSession.setPictureInPicture(callSession.pictureInPicture);
@@ -392,6 +414,48 @@
   const appLayout = new AppLayout();
   onNavigate((navigation) => tabTransition(navigation, !appLayout.current));
 
+  let accountSwitching = $state(false);
+  onMount(() => {
+    void runtimeConfig().then((config) => {
+      accountSwitching = !config.disableAccountSwitcher;
+    });
+  });
+
+  function runShellAction(action: ShellAction): void {
+    if (action.kind === 'search') {
+      paletteState.open = true;
+    } else if (action.kind === 'settings') {
+      if (appLayout.current) showSettingsOver(defaultSettingsSection());
+      else void goto(resolve('/(app)/settings'));
+    } else if (accountSwitching && action.accountId !== core.session?.account_id) {
+      core
+        .switchAccount(action.accountId)
+        .then(() => goto(resolve('/(app)/rooms')))
+        .catch((cause: unknown) => {
+          console.warn('[sable nav] switching account failed', cause);
+          toasts.error(i18n.t('nav.switchAccountFailed'));
+        });
+    }
+  }
+  onMount(() => watchShellActions(runShellAction));
+  $effect(() => {
+    const entries: ShellMenuEntry[] = [
+      { kind: 'settings', label: i18n.t('shortcuts.openSettings') },
+      { kind: 'search', label: i18n.t('shortcuts.paletteTitle') },
+    ];
+    if (accountSwitching) {
+      for (const account of core.accounts) {
+        if (account.account_id === core.session?.account_id || entries.length >= 8) continue;
+        entries.push({
+          kind: 'account',
+          accountId: account.account_id,
+          label: i18n.t('nav.switchToAccount', { account: redact(account.user_id) }),
+        });
+      }
+    }
+    setShellMenu(entries);
+  });
+
   let wasSignedIn = false;
 
   $effect(() => {
@@ -531,6 +595,7 @@
       pathname: () => page.url.pathname,
       homePath: resolve('/(app)/rooms'),
       goHome: () => void goto(resolve('/(app)/rooms'), { replace: true }),
+      goUp: revealRoomListOnBack,
     })
   );
 
@@ -554,12 +619,17 @@
     void core.accountRevision;
     if (core.status !== 'ready') return;
 
+    const showsContent = preferences.notificationContent && streamerMode.notifications === 'show';
+    const alertsEnabled =
+      preferences.systemNotifications && streamerMode.notifications !== 'suppress';
+    const playsSounds = preferences.notificationSounds && !streamerMode.mutesSounds;
+
     void core.rpc.notifications
       .setOptions({
-        enabled: preferences.systemNotifications,
-        content: preferences.notificationContent,
+        enabled: alertsEnabled,
+        content: showsContent,
         encrypted_content: preferences.notificationEncryptedContent,
-        sounds: preferences.notificationSounds,
+        sounds: playsSounds,
         notify_once: preferences.notifyOnce,
         in_app_banners: preferences.inAppBanners,
       })
@@ -568,10 +638,10 @@
       });
 
     void setNativeNotificationPolicy({
-      enabled: preferences.systemNotifications,
-      content: preferences.notificationContent,
-      encryptedContent: preferences.notificationContent && preferences.notificationEncryptedContent,
-      sounds: preferences.notificationSounds,
+      enabled: alertsEnabled,
+      content: showsContent,
+      encryptedContent: showsContent && preferences.notificationEncryptedContent,
+      sounds: playsSounds,
       notifyOnce: preferences.notifyOnce,
       clearOnRead: preferences.clearNotificationsOnRead,
       privateReceipts: readReceiptIsPrivate(),
@@ -583,7 +653,7 @@
     });
 
     void putPushContentPolicy({
-      content: preferences.notificationContent,
+      content: showsContent,
       encryptedContent: preferences.notificationEncryptedContent,
       notifyOnce: preferences.notifyOnce,
       clearOnRead: preferences.clearNotificationsOnRead,
@@ -777,6 +847,21 @@
 
   $effect(() => {
     if (core.status === 'ready') void keepStorage();
+  });
+
+  $effect(() => {
+    if (core.status !== 'ready') return;
+    void storageDegradation().then((degradation) => {
+      if (degradation === null) return;
+      const key = `sable.storage-notice.${degradation}`;
+      if (readText(key) !== null) return;
+      writeText(key, '1');
+      toasts.info(
+        degradation === 'low-space'
+          ? i18n.t('errors.storageLowSpace')
+          : i18n.t('errors.storageNotPersistent')
+      );
+    });
   });
 
   $effect(() => {
@@ -1204,6 +1289,9 @@
             // eslint-disable-next-line svelte/no-navigation-without-resolve -- createRoomPath() resolves the route itself
             void goto(createRoomPath(roomList.rooms, space, canAddChildren));
           });
+        },
+        'app.toggleStreamerMode': () => {
+          streamerMode.toggle();
         },
         'app.showShortcuts': () => {
           shortcutsHelpState.open = true;

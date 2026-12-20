@@ -64,6 +64,7 @@ targets:
         keychain-access-groups: [$(AppIdentifierPrefix){{app.identifier}}.shared]
         com.apple.developer.default-data-protection: NSFileProtectionCompleteUntilFirstUserAuthentication
         com.apple.developer.usernotifications.communication: true
+        com.apple.developer.usernotifications.filtering: true
         com.apple.developer.usernotifications.time-sensitive: true
     settings:
       groups: [app]
@@ -166,6 +167,8 @@ targets:
       - path: ../../ios/SafeArea
       - path: ../../ios/Conversations
       - path: ../../ios/Localization
+      - path: ../../ios/Handoff
+      - path: ../../ios/AppLock
       - path: Assets.xcassets
       - path: ../../icons/ios/AppIcons.xcassets
       - path: Externals
@@ -209,10 +212,12 @@ targets:
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UIBackgroundModes: [audio, voip, remote-notification]
+        CFBundleLocalizations: [ar, bg, ca, cs, de, en, es, fi, fr, hu, it, ja, mi, nl, pl, pt-BR, pt-PT, ro, ru, th, tok, tr, uk, zh-Hans]
         NSUserActivityTypes: [INSendMessageIntent]
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: Sable uses your microphone for calls and videos.
         NSCameraUsageDescription: Sable uses your camera for video calls, photos and videos.
+        NSFaceIDUsageDescription: Sable unlocks with Face ID when app lock is on.
         NSLocationWhenInUseUsageDescription: Sable shares your location in a conversation when you ask it to.
         NSLocalNetworkUsageDescription: Sable connects to homeservers and call servers on your local network.
         UIRequiredDeviceCapabilities: [arm64, metal]

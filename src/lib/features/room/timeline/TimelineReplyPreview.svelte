@@ -74,10 +74,10 @@
 </script>
 
 {#snippet copy()}
-  <span class="reply-copy"
-    ><SenderName displayName={name} {colors} nameClass="reply-name" compact />
-    <span class="reply-body" dir="auto"><PreviewSegments {segments} /></span></span
-  >
+  <span class="reply-copy">
+    <SenderName displayName={name} {colors} nameClass="reply-name" compact />
+    <span class="reply-body" dir="auto"><PreviewSegments {segments} /></span>
+  </span>
 {/snippet}
 
 {#if preferences.replyPreviewStyle === 'connected'}
@@ -155,7 +155,7 @@
 
   .reply-compact .reply-body,
   .reply-connected .reply-body {
-    filter: brightness(var(--opacity-p300));
+    color: color-mix(in srgb, currentcolor calc(var(--opacity-p300) * 100%), transparent);
   }
 
   .reply-connected {
@@ -233,7 +233,7 @@
   }
 
   .reply-preview:is(:hover, :focus-visible) .reply-body {
-    filter: brightness(var(--opacity-p500));
+    color: color-mix(in srgb, currentcolor calc(var(--opacity-p500) * 100%), transparent);
   }
 
   .reply-expanded:is(:hover, :focus-visible) {

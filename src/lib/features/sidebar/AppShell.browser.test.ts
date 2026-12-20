@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 vi.mock('$app/state', () => import('#lib/test-support/app-state.js'));
@@ -41,6 +41,7 @@ afterEach(async () => {
   document.documentElement.style.removeProperty('--safe-area-inset-left');
   document.documentElement.style.removeProperty('--safe-area-inset-right');
   document.documentElement.style.removeProperty('--safe-area-inset-bottom');
+  localStorage.removeItem('sable-room-navigation-width');
   await page.viewport(414, 800);
 });
 
@@ -128,4 +129,21 @@ test('tablet shows fixed desktop navigation with room for the drawer', async () 
         'the sidebar resize handle is a thin drag edge that the arrow, Home and End keys also operate',
     },
   });
+});
+
+test('the room navigation width set from the keyboard is restored on the next load', async () => {
+  await page.viewport(1280, 900);
+  const first = await render(Harness, { core: shellCore });
+  const handle = first.getByRole('slider', { name: 'Resize rooms' });
+  await expect.element(handle).toHaveAttribute('aria-valuenow', '288');
+
+  (handle.element() as HTMLElement).focus();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(handle).toHaveAttribute('aria-valuenow', '368');
+  await first.unmount();
+
+  const second = await render(Harness, { core: shellCore });
+  await expect
+    .element(second.getByRole('slider', { name: 'Resize rooms' }))
+    .toHaveAttribute('aria-valuenow', '368');
 });

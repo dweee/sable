@@ -37,12 +37,18 @@ const roomsFixture = vi.hoisted(() => {
         subspaces: [],
         calendars: [],
         invites: [],
-        unread: { unread: 0, notifying: 0, highlight: 0, marked: false },
+        unread: { unread: 0, notifying: 0, highlight: 0, marked: false, partial: false },
         unread_rooms: [],
         descendants: [],
       },
     badgeUnreadFor: (room: RoomListItemView): RoomUnreadView =>
-      fixture.badges.get(room.room_id) ?? { unread: 0, notifying: 0, highlight: 0, marked: false },
+      fixture.badges.get(room.room_id) ?? {
+        unread: 0,
+        notifying: 0,
+        highlight: 0,
+        marked: false,
+        partial: false,
+      },
     quietRoomIds: new Set<string>(),
     notificationsFor: (room: RoomListItemView) => roomNotifications(room),
   };
@@ -143,8 +149,8 @@ beforeEach(() => {
   roomsFixture.sections = new Map();
   roomsFixture.badges = new Map();
   presenceFixture.entry = null;
-  core.userProfile.mockReset();
-  core.userProfile.mockRejectedValue(new Error('no profile'));
+  core.profile.mockReset();
+  core.profile.mockReturnValue(null);
   core.rpc.members.permissions.mockReset();
   core.rpc.members.permissions.mockResolvedValue({
     can_invite: false,
@@ -157,7 +163,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   mediaViewerState.close();
+  setPreference('showBridgeBadges', true);
   setPreference('showHome', false);
   setPreference('roomSort', 'recent');
   setPreference('directSort', 'recent');
@@ -801,6 +809,27 @@ test('a space list header shows the space banner above it', async () => {
   expect(document.querySelector('.room-nav-header')).toHaveClass('on-banner');
 });
 
+test('a space banner is 16:9 until its height is dragged', async () => {
+  roomsFixture.rooms = [
+    makeRoom({ room_id: '!space:example.org', name: 'Design', room_kind: 'space' }),
+  ];
+  visit('/space/!space:example.org', { spaceId: '!space:example.org' });
+  core.rpc.room_state.banner.mockResolvedValue('mxc://example.org/banner');
+
+  await mountNav();
+  await tick();
+  await tick();
+
+  const banner = document.querySelector<HTMLElement>('.room-banner');
+  expect(banner).toHaveClass('wide');
+  expect(banner?.style.height).toBe('');
+
+  setPreference('roomBannerHeight', 240);
+  await tick();
+  expect(banner).not.toHaveClass('wide');
+  expect(banner?.style.height).toBe('240px');
+});
+
 async function expectBanner(source: string, name: string): Promise<void> {
   await user.click(await screen.findByRole('button', { name: `common.viewBanner:${name}` }));
   expect(mediaViewerState.standaloneItem).toMatchObject({ source, filename: name });
@@ -1060,13 +1089,11 @@ test('an active call in a text room shows its participants and count in the room
 test('a live voice room shows each participant avatar once in the list beneath it', async () => {
   setPreference('voiceParticipantPlacement', 'below');
   observeImmediately();
-  core.userProfile.mockImplementation((userId: string) =>
-    Promise.resolve({
-      user_id: userId,
-      display_name: userId === '@alice:example.org' ? 'Alice' : 'Bob',
-      avatar_url: `blob:avatar-${userId}`,
-    })
-  );
+  core.profile.mockImplementation((userId: string) => ({
+    user_id: userId,
+    display_name: userId === '@alice:example.org' ? 'Alice' : 'Bob',
+    avatar_url: `blob:avatar-${userId}`,
+  }));
   roomsFixture.rooms = [
     makeRoom({
       room_id: '!voice:example.org',
@@ -1128,12 +1155,10 @@ test('switching the voice participant layout moves the avatars and keeps the ful
 
 test('a participant sharing their screen is tagged live to people outside the call', async () => {
   observeImmediately();
-  core.userProfile.mockImplementation((userId: string) =>
-    Promise.resolve({
-      display_name: userId === '@bob:example.org' ? 'Bob' : 'Alice',
-      avatar_url: null,
-    })
-  );
+  core.profile.mockImplementation((userId: string) => ({
+    display_name: userId === '@bob:example.org' ? 'Bob' : 'Alice',
+    avatar_url: null,
+  }));
   roomsFixture.rooms = [
     makeRoom({
       room_id: '!voice:example.org',
@@ -1158,7 +1183,7 @@ test('a participant sharing their screen is tagged live to people outside the ca
 
 test('a collapsed live voice room keeps participants visible in all layouts', async () => {
   observeImmediately();
-  core.userProfile.mockResolvedValue({ display_name: 'Alice', avatar_url: null });
+  core.profile.mockReturnValue({ display_name: 'Alice', avatar_url: null });
   roomsFixture.rooms = [
     makeRoom({
       room_id: '!voice:example.org',
@@ -1190,7 +1215,7 @@ test('a collapsed live voice room keeps participants visible in all layouts', as
 
 test('a user in a voice room on two devices is listed once per device', async () => {
   observeImmediately();
-  core.userProfile.mockResolvedValue({ display_name: 'Alice', avatar_url: null });
+  core.profile.mockReturnValue({ display_name: 'Alice', avatar_url: null });
   roomsFixture.rooms = [
     makeRoom({
       room_id: '!voice:example.org',
@@ -1233,7 +1258,7 @@ function roomTopics(): (string | null)[] {
 test('a DM row shows the peer status once its profile arrives', async () => {
   visit('/direct');
   observeImmediately();
-  core.userProfile.mockResolvedValue({ status: { text: 'Shipping', emoji: '\u{1F680}' } });
+  core.profile.mockReturnValue({ status: { text: 'Shipping', emoji: '\u{1F680}' } });
   roomsFixture.rooms = [
     makeRoom({
       room_id: '!dm:example.org',
@@ -1246,7 +1271,7 @@ test('a DM row shows the peer status once its profile arrives', async () => {
   await tick();
   await tick();
 
-  expect(core.userProfile).toHaveBeenCalledWith('@bob:example.org');
+  expect(core.profile).toHaveBeenCalledWith('@bob:example.org');
   expect(roomTopics()).toEqual(['\u{1F680}Shipping']);
 });
 
@@ -1302,6 +1327,7 @@ test('a DM row falls back to the peer presence message, and a topic still wins',
       room_id: '!dm:example.org',
       name: 'Bob',
       topic: 'Ship logs',
+      topic_preview: 'Ship logs',
       is_direct: true,
       direct_targets: ['@bob:example.org'],
     }),
@@ -1320,6 +1346,7 @@ test('a DM topic is hidden in favour of the peer status when topics are turned o
       room_id: '!dm:example.org',
       name: 'Bob',
       topic: 'Ship logs',
+      topic_preview: 'Ship logs',
       is_direct: true,
       direct_targets: ['@bob:example.org'],
     }),
@@ -1370,6 +1397,7 @@ test('a message preview replaces the DM topic', async () => {
       room_id: '!dm:example.org',
       name: 'Bob',
       topic: 'Ship logs',
+      topic_preview: 'Ship logs',
       is_direct: true,
       direct_targets: ['@bob:example.org'],
       latest_event: latest('See you at noon', 1),
@@ -1543,7 +1571,6 @@ test('hovering a collapsed room row shows its full name in a tooltip', async () 
   expect(document.querySelector('.tooltip')?.textContent.trim()).toBe(
     'A very long room name that truncates'
   );
-  vi.useRealTimers();
 });
 
 test('hovering a room row with a published address shows the address in a tooltip', async () => {
@@ -1565,7 +1592,6 @@ test('hovering a room row with a published address shows the address in a toolti
   await tick();
 
   expect(document.querySelector('.tooltip')?.textContent.trim()).toBe('#lobby:example.org');
-  vi.useRealTimers();
 });
 
 test('a muted room marked unread by hand keeps its dot and no count', async () => {
@@ -1785,17 +1811,12 @@ test('bridge badges leave the room icons when the preference is off', async () =
 
   expect(screen.getByText('Friend')).toBeInTheDocument();
   expect(screen.queryByRole('img', { name: 'nav.bridgedFrom:Discord' })).toBeNull();
-  setPreference('showBridgeBadges', true);
 });
 
 test('a space can hide bridge badges on its rooms for every member', async () => {
   visit('/space/!root%3Aexample.org', { spaceId: '!root:example.org' });
-  core.rpc.room_state.event.mockImplementation(({ room_id, event_type }) =>
-    Promise.resolve(
-      room_id === '!root:example.org' && event_type === 'moe.sable.space.bridge_badges'
-        ? { hidden: true }
-        : null
-    )
+  core.rpc.room_state.subscribeBridgeBadges.mockImplementation(({ room_id }) =>
+    Promise.resolve({ subscription: 1, hidden: room_id === '!root:example.org' })
   );
   roomsFixture.rooms = [
     makeRoom({
@@ -1825,6 +1846,5 @@ test('a space can hide bridge badges on its rooms for every member', async () =>
 
   expect(screen.getByText('Leaf')).toBeInTheDocument();
   expect(screen.queryByRole('img', { name: 'nav.bridgedFrom:Discord' })).toBeNull();
-  core.rpc.room_state.event.mockReset();
-  core.rpc.room_state.event.mockResolvedValue(null);
+  core.rpc.room_state.subscribeBridgeBadges.mockImplementation(() => new Promise(() => {}));
 });

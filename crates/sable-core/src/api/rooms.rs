@@ -31,7 +31,7 @@ use crate::search::MAX_SEARCH_RESULTS;
 use crate::room_settings::StateEventOut;
 use crate::room_settings::join_rule_content;
 use crate::room_settings::voice_power_level_override;
-use crate::protocol::{RpcError, CreateJoinRuleView, InviteHistoryView, ShareHistoryView, PresenceHintView, PresencePromptView, PublicRoomView, RoomAttachmentKind, RoomAttachmentView, RoomCosmeticsView, RoomOpenView, RoomPreviewView, RoomListItemView, RoomTag, RoomVersionView, RoomVersionsView};
+use crate::protocol::{RpcError, CreateJoinRuleView, InviteHistoryView, ShareHistoryView, PresenceHintView, PresencePromptView, PublicRoomView, RoomAttachmentKind, RoomAttachmentView, RoomCosmeticsView, RoomOpenView, RoomPreviewView, RoomListItemView, RoomTag, RoomVersionView, RoomVersionsView, TaskKind};
 use crate::view::FORUM_ROOM_TYPE;
 use crate::{Core, ResultExt, power_levels, view, SignedIn};
 
@@ -236,7 +236,13 @@ impl SessionHandler for JoinParams {
     type Ok = String;
 
     async fn run(self, session: &SignedIn) -> Result<String, RpcError> {
-        let room_id = session.join_room(&self.address, &self.via).await?;
+        let kind = TaskKind::Join {
+            address: self.address.clone(),
+        };
+        let room_id = session
+            .task_list()
+            .track(kind, session.join_room(&self.address, &self.via))
+            .await?;
         session.follow_presence_upgrade(&room_id).await;
         Ok(room_id.to_string())
     }
@@ -400,6 +406,10 @@ impl SessionHandler for InviteParams {
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(specta::Type), specta(inline))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent createRoom flags from the wire"
+)]
 pub struct CreateParams {
     #[serde(default)]
     pub name: Option<String>,
@@ -423,6 +433,8 @@ pub struct CreateParams {
     #[serde(default)]
     pub join_rule: Option<CreateJoinRuleView>,
     pub federate: bool,
+    #[serde(default)]
+    pub is_direct: bool,
     #[serde(default)]
     #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
     pub predecessor: Option<OwnedRoomId>,
@@ -517,6 +529,7 @@ impl SessionHandler for CreateParams {
             );
         }
         request.invite = self.invite;
+        request.is_direct = self.is_direct;
         for creator in &self.additional_creators {
             if !request.invite.contains(creator) {
                 request.invite.push(creator.clone());
@@ -634,6 +647,7 @@ impl SessionHandler for CreateDmParams {
         let client = session.client();
         let existing = client.get_dm_rooms(&user_id).find(|room| {
             !room.is_tombstoned()
+                && room.direct_targets_length() <= 1
                 && encrypted.is_none_or(|wanted| room.encryption_state().is_encrypted() == wanted)
         });
         let room = if let Some(room) = existing {
