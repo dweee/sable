@@ -120,6 +120,7 @@ impl SessionHandler for SendParams {
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
         let (body, formatted, persona) = match self.persona {
@@ -159,7 +160,9 @@ impl SessionHandler for SendParams {
             .collect();
         let opt_out = (self.no_link_previews || (had_previews && link_previews.is_empty()))
             .then(|| serde_json::Value::Array(Vec::new()));
-        let images = session.ready_preview_images(&room_id, &link_previews);
+        let images = session
+            .send_preview_images(&room_id, &link_previews)
+            .await;
         let mut bot_command = self.bot_command;
         if let Some(command) = &mut bot_command {
             crate::bot_commands::route_rooms(session.client(), command).await;
@@ -277,6 +280,7 @@ impl SessionHandler for SendStickerParams {
     type Ok = ();
 
     async fn run(self, session: &SignedIn) -> Result<(), RpcError> {
+        let _order = session.send_order(&self.room_id).await;
         let url = OwnedMxcUri::from(self.url);
         if url.parts().is_err() {
             return Err(RpcCode::InvalidMedia.into());
@@ -356,6 +360,7 @@ impl SessionHandler for SendGifParams {
         info.size = self.size.map(Into::into);
 
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
         let content = gif_content(self.body, url, info);
@@ -683,6 +688,7 @@ impl SessionHandler for SendLocationParams {
         }
 
         let room_id = self.room_id;
+        let _order = session.send_order(&room_id).await;
         let thread_root = self.thread_root;
         let silent_reply = self.silent_reply;
         let timeline = session.timeline_for(&room_id, thread_root.as_ref()).await?;
@@ -986,6 +992,7 @@ impl SessionHandler for CreatePollParams {
                 content,
             );
 
+        let _order = session.send_order(&self.room_id).await;
         session.timeline_for(&self.room_id, self.thread_root.as_ref())
             .await?
             .send_with_extra_content(content.into(), message_extra_content(self.persona.as_ref()))
