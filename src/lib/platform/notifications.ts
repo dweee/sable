@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { type as osType } from '@tauri-apps/plugin-os';
 
-import { isElectron } from './electron.js';
+import { electronBridge, isElectron } from './electron.js';
 import { isNativeMobile } from './os.js';
 import { hostsServiceWorker } from './service-worker.js';
 
@@ -9,6 +9,15 @@ import { hostsServiceWorker } from './service-worker.js';
     `new Notification()` would raise a second one beside it. */
 export function presentsInApp(): boolean {
   return !isTauri() && typeof Notification !== 'undefined';
+}
+
+export function alertsPlaySystemSound(): boolean {
+  const platform = electronBridge()?.platform;
+  return platform === 'darwin' || platform === 'win32';
+}
+
+export function postsOverDesktopBus(): boolean {
+  return electronBridge()?.platform === 'linux';
 }
 
 /** Electron ships no push service, so `pushManager.subscribe()` always
