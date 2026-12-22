@@ -255,6 +255,8 @@ jobs:
           command -v pod >/dev/null || brew install cocoapods
           pnpm tauri ios init --ci --config '{"identifier":"moe.sable.next"}'
           rustup target add aarch64-apple-ios
+          # Xcode 27 leaves the LiveKit plugin's entry point local; its build script exports it with llvm-objcopy.
+          rustup component add llvm-tools
       - name: Build unsigned IPA
         run: |
           pnpm tauri ios build --config src-tauri/tauri.ci.conf.json --config '{"identifier":"moe.sable.next"}' --no-sign --ci
