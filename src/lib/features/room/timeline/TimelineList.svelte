@@ -743,7 +743,8 @@
     clipboardData.setData('text/plain', text);
     event.preventDefault();
   }
-  const ARTICLE = 'article.message:not([aria-hidden="true"])';
+  const MARKER = 'article:is(.unread, .read-marker)';
+  const ARTICLE = `article:is(.message, .member-group, .before-join-group):not([aria-hidden="true"]), ${MARKER}`;
   const KEY_PAGE_ITEMS = 8;
   const KEY_PAGE_FRACTION = 0.875;
   const FOCUSABLE = 'button, a[href], input, textarea, select, [tabindex]';
@@ -764,12 +765,21 @@
       }
     },
   });
-  function isArticleEntry({ group, item }: RowValue): boolean {
-    return group === null && item.row !== 'annotation';
+  function isArticleEntry({ item }: RowValue): boolean {
+    return item.row !== 'annotation' || item.content.kind === 'read_marker';
   }
+  $effect.pre(() => {
+    if (entries.some((entry) => entry.value.item.content.kind === 'read_marker')) return;
+    const marker = document.activeElement;
+    if (!viewport?.contains(marker) || !marker?.matches(MARKER)) return;
+    const articles = [...viewport.querySelectorAll<HTMLElement>(ARTICLE)];
+    articles[articles.findIndex((article) => article === marker) + 1]?.focus({
+      preventScroll: true,
+    });
+  });
   function articleFor(key: string): HTMLElement | null | undefined {
     return viewport?.querySelector<HTMLElement>(
-      `[data-timeline-key="${CSS.escape(key)}"] ${ARTICLE}`
+      `[data-timeline-key="${CSS.escape(key)}"] :is(${ARTICLE})`
     );
   }
   async function moveFocus(move: 'start' | 'end', from: HTMLElement, distance: number) {
@@ -817,6 +827,7 @@
     );
   }
   function itemForArticle(article: HTMLElement): TimelineItemView | null {
+    if (!article.matches('.message')) return null;
     const eventId = article.closest<HTMLElement>('[data-event-id]')?.dataset.eventId;
     return eventId ? events.get(eventId) : null;
   }
@@ -828,7 +839,7 @@
       Boolean(activeElement.closest('.selection-bar, [role="dialog"]'));
     if (!shouldRestore) return;
     const fallback =
-      viewport?.querySelector<HTMLElement>(`${ARTICLE}[tabindex="0"]`) ??
+      viewport?.querySelector<HTMLElement>(`:is(${ARTICLE})[tabindex="0"]`) ??
       viewport?.querySelector<HTMLElement>(ARTICLE);
     void tick().then(() => {
       if (
@@ -1256,7 +1267,7 @@
       selectionBar?.cancelOrClear();
       return;
     }
-    if (!onMarkRead) return;
+    if (!onMarkRead || bindingFor('room.markRead') !== 'escape') return;
     event.preventDefault();
     jumpToLatest();
     if (unread.active || hasUnread) {
@@ -1268,7 +1279,7 @@
 </script>
 
 {#snippet timelineItem(item: TimelineItemView, collapsed = false, unreadCount = 0)}
-  {@const edited = editEventId !== null && item.event_id === editEventId}
+  {const edited = $derived(editEventId !== null && item.event_id === editEventId)}
   <TimelineItem
     {item}
     {collapsed}
@@ -1445,7 +1456,7 @@
         <div class={['items', `layout-${preferences.layout}`]}>
           <div class="window-rows">
             {#each rows as row (row.key)}
-              {@const { item, group, collapsed, groupStart } = row.value}
+              {const { item, group, collapsed, groupStart } = $derived(row.value)}
               <div
                 class={['item', { collapsed, 'group-start': groupStart }]}
                 data-event-id={item.event_id ?? undefined}
@@ -1516,9 +1527,11 @@
   {#if revealed && visibleItems.length > 0}
     <div class="timeline-jumps" bind:this={jumps}>
       {#if mentions.pending.length > 0 && onJumpToEvent}
-        {@const mentionLabel = i18n.t('timeline.jumpToMention', {
-          count: mentions.pending.length,
-        })}
+        {const mentionLabel = $derived(
+          i18n.t('timeline.jumpToMention', {
+            count: mentions.pending.length,
+          })
+        )}
         <div
           class="jump-to-mention-motion"
           in:fly={{ y: 4, duration: motionMs(200), easing: cubicOut }}
@@ -1549,8 +1562,8 @@
       {/if}
       <div class="jump-to-latest-slot">
         {#if live ? jumpToLatestVisible || returns.eventId !== null : onJumpToLive !== undefined}
-          {@const jumpLabel = i18n.t(
-            returns.eventId === null ? 'timeline.jumpToLatest' : 'timeline.jumpBack'
+          {const jumpLabel = $derived(
+            i18n.t(returns.eventId === null ? 'timeline.jumpToLatest' : 'timeline.jumpBack')
           )}
           <div
             class="jump-to-latest-motion"

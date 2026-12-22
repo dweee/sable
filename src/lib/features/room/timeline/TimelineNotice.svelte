@@ -37,6 +37,7 @@
   }
 
   let { item, unreadCount, onJumpToEvent, alignEnd = false }: Props = $props();
+  const markerId = $props.id();
   const room = useTimelineRoom();
   const roomId = $derived(room.roomId);
   const events = $derived(room.events);
@@ -199,9 +200,10 @@
     {@render stateTime()}
   </p>
 {:else if hiddenTarget !== null}
-  {@const centerIcon =
-    preferences.layout !== 'compact' && preferences.replyPreviewStyle === 'compact'}
-  <div class:center-icon={centerIcon}>
+  {const centerIcon = $derived(
+    preferences.layout !== 'compact' && preferences.replyPreviewStyle === 'compact'
+  )}
+  <div class={{ 'center-icon': centerIcon }}>
     {#if centerIcon}{@render stateGutter()}{/if}
     {#if targetAbove}{@render targetDetail(hiddenTarget)}{/if}
     <p class="state">
@@ -217,7 +219,7 @@
     {#if !targetAbove}{@render targetDetail(hiddenTarget)}{/if}
   </div>
 {:else if item.content.kind === 'hidden_event'}
-  {@const raw = item.content.content}
+  {const raw = $derived(item.content.content)}
   <p class="state">
     {@render stateGutter()}
     <StateEventText {item} {members} {onSenderProfile} />
@@ -255,11 +257,13 @@
   <p class="separator">{i18n.t('timeline.start')}</p>
 {:else if item.content.kind === 'read_marker'}
   {#if unreadCount > 0}
-    <p class="unread">
-      <span>{i18n.t('timeline.unreadCount', { count: unreadCount })}</span>
-    </p>
+    <article class="unread" aria-labelledby={markerId}>
+      <span id={markerId}>{i18n.t('timeline.unreadCount', { count: unreadCount })}</span>
+    </article>
   {:else}
-    <p class="read-marker"><span>{i18n.t('timeline.readMarker')}</span></p>
+    <article class="read-marker" aria-labelledby={markerId}>
+      <span id={markerId}>{i18n.t('timeline.readMarker')}</span>
+    </article>
   {/if}
 {/if}
 

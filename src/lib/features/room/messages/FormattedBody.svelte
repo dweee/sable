@@ -1,7 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { matrixLinkPath } from '#lib/rooms/permalink.js';
-  import { mount, unmount, untrack, type Component } from 'svelte';
+  import { getAllContexts, mount, unmount, untrack, type Component } from 'svelte';
   import { on } from 'svelte/events';
   import ChatCircleIcon from 'phosphor-svelte/lib/ChatCircleIcon';
   import GearSixIcon from 'phosphor-svelte/lib/GearSixIcon';
@@ -60,6 +60,7 @@
   }
 
   let { html, senderTimezone = null, keepMentionText = false, onMatrixLink }: Props = $props();
+  const contexts = getAllContexts();
   const core = useCoreClient();
   const roomList = useRoomList();
   const abbreviations = hasRoomAbbreviations() ? useRoomAbbreviations() : null;
@@ -418,9 +419,7 @@
     anchor: HTMLAnchorElement,
     label: HTMLElement
   ) {
-    const known = roomList.rooms.find(
-      (room) => room.room_id === link.room_id || room.canonical_alias === link.room_id
-    );
+    const known = findRoom(link.room_id);
     const name =
       known?.name ??
       (await core.rpc.rooms.preview({ address: link.room_id, via: splitVia(anchor.href).via }).then(
@@ -430,13 +429,16 @@
           return null;
         }
       ));
-    const room = name ? (name.startsWith('#') ? name : `#${name}`) : null;
+    const room = name ? roomLabel(name) : null;
     const snippet =
       link.kind === 'event' && known
         ? await core.rpc.timeline
             .eventItems({ room_id: known.room_id, event_ids: [link.event_id] })
             .then(
-              ([item]) => (item ? replyPreviewBody(item.content).replace(/\s+/g, ' ').trim() : ''),
+              ([item]) =>
+                item
+                  ? nameInnerLinks(replyPreviewBody(item.content)).replace(/\s+/g, ' ').trim()
+                  : '',
               (error: unknown) => {
                 console.debug('[sable timeline] link event preview unavailable', error);
                 return '';
@@ -449,6 +451,28 @@
         ? `${truncateGraphemes(snippet, EVENT_SNIPPET_LENGTH - 1)}…`
         : snippet;
     label.textContent = short ? `${room}: ${short}` : room;
+  }
+
+  function roomLabel(name: string): string {
+    return name.startsWith('#') ? name : `#${name}`;
+  }
+
+  function findRoom(address: string) {
+    return roomList.rooms.find(
+      (room) => room.room_id === address || room.canonical_alias === address
+    );
+  }
+
+  function nameInnerLinks(text: string): string {
+    return text.replace(
+      /((?:matrix:|https?:\/\/)\S+?)([).,!?:;'"]*)(?=\s|$)/gi,
+      (url, href: string, tail: string) => {
+        const inner = parseMatrixLink(href);
+        if (!inner || inner.kind === 'user') return url;
+        const name = findRoom(inner.room_id)?.name;
+        return name ? `${roomLabel(name)}${tail}` : url;
+      }
+    );
   }
 
   /** Past this many lines a block collapses behind a toggle. */
@@ -487,6 +511,7 @@
       mounted.push(
         mount(CodeBlockHeader, {
           target: figure,
+          context: contexts,
           props: { block, figure, language, numbered, collapsible },
         })
       );

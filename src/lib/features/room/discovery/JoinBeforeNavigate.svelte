@@ -10,6 +10,7 @@
   import { joinRoom, knockRoom } from '#lib/core/api/rooms.js';
   import { i18n } from '#lib/i18n.js';
   import { isCoreError } from '#src/transport';
+  import { redact } from '#lib/privacy/redact.js';
   import { bannedMessage } from '#lib/rooms/join-errors.js';
   import { joinVia, roomSectionPath } from '#lib/rooms/permalink.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -211,14 +212,17 @@
             {#snippet failedFallback()}
               <CircleDashedIcon />
             {/snippet}
-            <Avatar
-              color={failed ? 'var(--crit-main)' : undefined}
-              id={roomId}
-              src={preview?.avatar_url}
-              name={title}
-              size="large"
-              children={failed ? failedFallback : undefined}
-            />
+            <span class="room-avatar">
+              <Avatar
+                color={failed ? 'var(--crit-main)' : undefined}
+                id={roomId}
+                src={preview?.avatar_url}
+                name={title}
+                openable={true}
+                size="large"
+                children={failed ? failedFallback : undefined}
+              />
+            </span>
           </div>
           {#if !failed}
             <span class="join-title-icon" aria-hidden="true">
@@ -228,7 +232,7 @@
               />
             </span>
           {/if}
-          <h1 class="join-title" class:failed>
+          <h1 class={['join-title', { failed }]}>
             {title}
           </h1>
           {#if preview?.room_kind === 'forum'}
@@ -246,7 +250,7 @@
             <div class="join-address-icon">
               <LinkSimpleIcon />
             </div>
-            <p class="join-address">{preview.canonical_alias}</p>
+            <p class="join-address">{redact(preview.canonical_alias)}</p>
           {/if}
           {#if invited}
             <div class="join-invite-icon">
@@ -658,5 +662,9 @@
       height: var(--size-x100);
       width: var(--size-x100);
     }
+  }
+
+  .room-avatar {
+    display: inline-flex;
   }
 </style>

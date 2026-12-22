@@ -13,6 +13,7 @@
   import { joinRoom, knockRoom } from '#lib/core/api/rooms.js';
   import { userIdServer } from '#lib/features/auth/login/login-identifier.js';
   import { i18n } from '#lib/i18n.js';
+  import { redact } from '#lib/privacy/redact.js';
   import { joinErrorMessage } from '#lib/rooms/join-errors.js';
   import { roomSectionPath } from '#lib/rooms/permalink.js';
   import { useRoomList } from '#lib/rooms/room-list.svelte.js';
@@ -155,7 +156,7 @@
 <section class="directory">
   <div class="servers" role="group" aria-label={i18n.t('room.directoryServerLabel')}>
     {#each servers as name (name)}
-      {@const selected = (server ?? ownServer) === name}
+      {const selected = $derived((server ?? ownServer) === name)}
       <span class="server">
         <Pill
           variant={selected ? 'primary' : 'outline'}
@@ -265,12 +266,20 @@
   {#if directory.rooms.length > 0}
     <ul class="rooms">
       {#each directory.rooms as room (room.room_id)}
-        {@const joined = joinedIds.has(room.room_id)}
-        {@const action = lobbyAction(room.join_rule, invitedIds.has(room.room_id))}
+        {const joined = $derived(joinedIds.has(room.room_id))}
+        {const action = $derived(lobbyAction(room.join_rule, invitedIds.has(room.room_id)))}
         <li class="room">
-          <Avatar id={room.room_id} src={room.avatar_url} name={label(room)} size="small" />
+          <span class="room-avatar">
+            <Avatar
+              id={room.room_id}
+              src={room.avatar_url}
+              name={label(room)}
+              openable={true}
+              size="small"
+            />
+          </span>
           <div class="room-text">
-            <span class="room-name" class:forum={room.room_kind === 'forum'}>
+            <span class={['room-name', { forum: room.room_kind === 'forum' }]}>
               <span class="room-label">{label(room)}</span>
               {#if room.room_kind === 'forum'}<span class="badge">
                   {i18n.t('forum.experimentalLabel')}
@@ -286,7 +295,7 @@
               </span>
               {#if room.canonical_alias}
                 <span class="divider" aria-hidden="true">|</span><span class="alias">
-                  {room.canonical_alias}
+                  {redact(room.canonical_alias)}
                 </span>
               {/if}
             </span>
@@ -472,5 +481,9 @@
     display: flex;
     justify-content: center;
     padding: var(--space-500);
+  }
+
+  .room-avatar {
+    display: inline-flex;
   }
 </style>

@@ -60,7 +60,8 @@ function setup(
   beforeSend?: () => Promise<void>,
   threadRoot: string | null = null,
   canRedactOwn?: () => boolean,
-  findItem?: (eventId: string) => TimelineItemView | undefined
+  findItem?: (eventId: string) => TimelineItemView | undefined,
+  roomId: () => string = () => ROOM
 ) {
   const sendMessage = vi.fn((..._args: unknown[]) => Promise.resolve());
   const editMessage = vi.fn((..._args: unknown[]) => Promise.resolve());
@@ -145,7 +146,7 @@ function setup(
       core,
       personas,
       timeline,
-      roomId: () => ROOM,
+      roomId,
       beforeSend,
       threadRoot,
       canRedactOwn,
@@ -1039,8 +1040,10 @@ function rescheduling(
     calls.push('cancel');
     return cancelScheduledMessage();
   });
+  const attach = vi.fn(() => Promise.resolve('attached'));
   const core = {
     session: { user_id: '@kris:example.org', device_id: 'DEV' },
+    media: { scheduleAttachment: attach },
     rpc: { messages: { schedule: schedule, cancelScheduled: cancel } },
   } as unknown as CoreClient;
   const conversation = new Conversation({
@@ -1055,7 +1058,7 @@ function rescheduling(
     roomId: () => ROOM,
   });
 
-  return { conversation, schedule, cancel, calls };
+  return { conversation, schedule, attach, cancel, calls };
 }
 
 test('saving an edited server-side schedule books the new one before cancelling the old', async () => {
@@ -1069,6 +1072,48 @@ test('saving an edited server-side schedule books the new one before cancelling 
   expect(cancel).toHaveBeenCalledWith({ delay_id: 'old' });
   expect(conversation.context).toBeNull();
   expect(conversation.scheduledRevision).toBe(1);
+});
+
+const REPLY = { kind: 'reply', eventId: '$parent', body: 'question' } as const;
+
+test('a scheduled attachment carries the reply, and its text follows without it', async () => {
+  const { conversation, schedule, attach } = rescheduling();
+  conversation.context = { ...REPLY };
+  const file = new File(['image'], 'later.png', { type: 'image/png' });
+
+  await conversation.schedule(ROOM, 'look', null, Date.now() + 60_000, [{ file }]);
+
+  expect(attach).toHaveBeenCalledWith(
+    ROOM,
+    file,
+    expect.any(Number),
+    expect.objectContaining({ inReplyTo: '$parent' })
+  );
+  expect(schedule).toHaveBeenCalledWith(expect.objectContaining({ in_reply_to: null }));
+  expect(conversation.context).toBeNull();
+});
+
+test('a failed schedule cancels its attachments and brings the reply back', async () => {
+  const { conversation, cancel } = rescheduling(() => Promise.reject(new Error('offline')));
+  conversation.context = { ...REPLY };
+  const file = new File(['image'], 'later.png', { type: 'image/png' });
+
+  await expect(
+    conversation.schedule(ROOM, 'look', null, Date.now() + 60_000, [{ file }])
+  ).rejects.toThrow('offline');
+
+  expect(cancel).toHaveBeenCalledWith({ delay_id: 'attached' });
+  expect(conversation.context).toMatchObject(REPLY);
+});
+
+test('an edited scheduled reply stays a reply', async () => {
+  const { conversation, schedule } = rescheduling();
+  const relation = { in_reply_to: '$parent', silent_reply: true, thread_root: null };
+  conversation.editScheduled('old', 'typo', null, { dueTs: null, relation });
+
+  await conversation.schedule(ROOM, 'fixed', null, Date.now() + 60_000);
+
+  expect(schedule).toHaveBeenCalledWith(expect.objectContaining(relation));
 });
 
 test('a failed reschedule keeps the original and the edit', async () => {
@@ -1354,4 +1399,80 @@ test('an inline edit stays open until it is saved', async () => {
   answered.resolve(undefined);
   await sending;
   expect(fixture.conversation.context).toBeNull();
+});
+
+test('a reply that fails after switching rooms comes back in its own room', async () => {
+  let room = ROOM;
+  const fixture = setup(
+    [item('$one', '@ana:example.org')],
+    '@kris:example.org',
+    {},
+    undefined,
+    null,
+    undefined,
+    undefined,
+    () => room
+  );
+  const answered = Promise.withResolvers<undefined>();
+  fixture.sendMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.reply('$one');
+  const sending = fixture.conversation.sendMessage(ROOM, 'first');
+  await vi.waitFor(() => {
+    expect(fixture.sendMessage).toHaveBeenCalled();
+  });
+
+  room = '!other:example.org';
+  fixture.conversation.followRoom();
+  answered.reject(new Error('offline'));
+  await expect(sending).rejects.toThrow('offline');
+  expect(fixture.conversation.context).toBeNull();
+
+  room = ROOM;
+  fixture.conversation.followRoom();
+  expect(fixture.conversation.context).toMatchObject({ kind: 'reply', eventId: '$one' });
+});
+
+test('an edit that fails after switching rooms comes back in its own room', async () => {
+  let room = ROOM;
+  const fixture = setup(
+    [item('$mine', '@kris:example.org')],
+    '@kris:example.org',
+    {},
+    undefined,
+    null,
+    undefined,
+    undefined,
+    () => room
+  );
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+
+  room = '!other:example.org';
+  fixture.conversation.followRoom();
+  answered.reject(new Error('offline'));
+  await expect(sending).rejects.toThrow('offline');
+  expect(fixture.conversation.context).toBeNull();
+
+  room = ROOM;
+  fixture.conversation.followRoom();
+  expect(fixture.conversation.context).toMatchObject({ kind: 'edit', eventId: '$mine' });
+});
+
+test('a failed forum post edit comes back with its typed title', async () => {
+  const fixture = setup([item('$mine', '@kris:example.org')], '@kris:example.org');
+  const answered = Promise.withResolvers<undefined>();
+  fixture.editMessage.mockReturnValueOnce(answered.promise);
+  fixture.conversation.edit('$mine', 'typo');
+  fixture.conversation.forumTitle = 'Better title';
+
+  const sending = fixture.conversation.sendMessage(ROOM, 'fixed');
+  expect(fixture.conversation.sendingEdit).toBe(true);
+  expect(fixture.conversation.forumTitle).toBe('');
+
+  answered.reject(new Error('offline'));
+  await expect(sending).rejects.toThrow('offline');
+  expect(fixture.conversation.sendingEdit).toBe(false);
+  expect(fixture.conversation.forumTitle).toBe('Better title');
 });
