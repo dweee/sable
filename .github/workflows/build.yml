@@ -114,6 +114,12 @@ jobs:
           rust: 'true'
           rust-cache-key: ${{ matrix.platform }}
           install-mise-tools: 'false'
+      - name: Use the full Perl for OpenSSL
+        if: runner.os == 'Windows'
+        run: |
+          # Git's bash puts its own Perl first, which lacks modules OpenSSL's Configure loads.
+          test -x /c/Strawberry/perl/bin/perl.exe
+          echo 'OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe' >> "$GITHUB_ENV"
       - name: Build native Electron distribution
         env:
           ELECTRON_PLATFORM: ${{ matrix.electron-platform }}
@@ -248,7 +254,6 @@ jobs:
           test "${system_sdk%%.*}" -ge 26
           command -v pod >/dev/null || brew install cocoapods
           pnpm tauri ios init --ci --config '{"identifier":"moe.sable.next"}'
-          pnpm ios:frameworks
           rustup target add aarch64-apple-ios
       - name: Build unsigned IPA
         run: |
