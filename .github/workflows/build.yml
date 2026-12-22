@@ -221,11 +221,11 @@ jobs:
     name: iOS arm64 (unsigned)
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios'
     needs: web
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 120
     env:
-      # macos-15 defaults to Xcode 16.4, whose SDK predates LiveKit's APIs.
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      # SafeArea.swift needs the iOS 27.2 SDK; the image defaults to Xcode 27.1.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -236,7 +236,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           rust: 'true'
-          rust-cache-key: ios-xcode-26.3
+          rust-cache-key: ios-xcode-27.2
           persist-cargo-sdk-config: 'true'
           install-mise-tools: 'false'
       - name: Verify Cargo resolution across the sanitized Xcode boundary
@@ -249,9 +249,9 @@ jobs:
           sudo xcode-select --switch "$DEVELOPER_DIR"
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
-          test "${sdk%%.*}" -ge 26
+          test "${sdk%%.*}" -ge 27
           system_sdk=$(env -u DEVELOPER_DIR xcrun --sdk iphoneos --show-sdk-version)
-          test "${system_sdk%%.*}" -ge 26
+          test "${system_sdk%%.*}" -ge 27
           command -v pod >/dev/null || brew install cocoapods
           pnpm tauri ios init --ci --config '{"identifier":"moe.sable.next"}'
           rustup target add aarch64-apple-ios
