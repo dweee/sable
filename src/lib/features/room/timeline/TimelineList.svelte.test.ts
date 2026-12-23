@@ -14,6 +14,7 @@ import { Bookmarks } from '#lib/rooms/bookmarks.svelte.js';
 import { RoomTimeline } from '#lib/rooms/timeline.svelte.js';
 import { toasts } from '#lib/ui/toasts.svelte.js';
 
+import { resetAllBindings, unbind } from '#lib/ui/shortcuts/bindings.svelte.js';
 import { TimelineWindow, rememberTimelineView } from '#lib/timeline/timeline-window.js';
 import { setPreference } from '#lib/settings/preferences.svelte.js';
 import { TIMELINE_LAYOUT } from './timeline-layout';
@@ -2982,6 +2983,30 @@ test('Escape jumps to the latest message and marks the room read', async () => {
   expect(mark).toHaveBeenCalledOnce();
 });
 
+test('Escape leaves the room unread once its shortcut is removed', async () => {
+  unbind('room.markRead');
+  onTestFinished(resetAllBindings);
+  const roomTimeline = timeline();
+  roomTimeline.items = [readMarker('marker'), item('new')];
+  const mark = vi.fn().mockResolvedValue(undefined);
+  render(TimelineListHarness, {
+    props: {
+      list: {
+        timeline: roomTimeline,
+        hasUnread: true,
+        onRequestHistory: () => Promise.resolve(true),
+        onRequestFuture: () => Promise.resolve(true),
+        onRead: async () => {},
+        onMarkRead: mark,
+      },
+    },
+  });
+  await flushed();
+  await userEvent.keyboard('{Escape}');
+  await flushed();
+  expect(mark).not.toHaveBeenCalled();
+});
+
 test('Escape removes the unread marker once the room is already read', async () => {
   const roomTimeline = timeline();
   roomTimeline.items = [
@@ -3336,6 +3361,83 @@ test('the feed is one tab stop and arrows, Home and End move between messages', 
   expect(document.activeElement).toBe(articles[0]);
   await userEvent.keyboard('{End}');
   expect(document.activeElement).toBe(articles[4]);
+});
+
+test('arrows reach the unread line, and focus moves to the first unread message when it goes', async () => {
+  const roomTimeline = timeline();
+  roomTimeline.items = [item('read'), readMarker('marker'), item('new-1'), item('new-2')];
+  const list = {
+    timeline: roomTimeline,
+    hasUnread: true,
+    onRequestHistory: () => Promise.resolve(true),
+    onRequestFuture: () => Promise.resolve(true),
+    onRead: async () => {},
+    onMarkRead: () => Promise.resolve(),
+  };
+  const { rerender } = render(TimelineListHarness, { props: { list } });
+  unreadViewport();
+  await flushed();
+  await runAnimationFrames();
+  const rows = document.querySelectorAll<HTMLElement>('article.message');
+  rows[0].focus();
+
+  await userEvent.keyboard('{ArrowDown}');
+  expect(document.activeElement).toHaveAccessibleName('2 new messages');
+
+  await rerender({ list: { ...list, hasUnread: false } });
+  await flushed();
+  await userEvent.keyboard('{Escape}');
+  await vi.waitFor(() => {
+    expect(document.querySelector('.unread')).not.toBeInTheDocument();
+  });
+  expect(rows[1]).toHaveFocus();
+});
+
+test('arrows reach call events and grouped joins and leaves', async () => {
+  const membership = (id: string, name: string, change: 'joined' | 'left') =>
+    withRowFields({
+      ...item(id),
+      content: {
+        kind: 'membership',
+        change,
+        user_id: `@${name.toLowerCase()}:example.org`,
+        display_name: name,
+        reason: null,
+      },
+    });
+  const roomTimeline = timeline();
+  roomTimeline.items = [
+    item('before'),
+    membership('left', 'Bob', 'left'),
+    membership('joined', 'Carol', 'joined'),
+    withRowFields({ ...item('call'), content: { kind: 'call_invite' } }),
+  ];
+  render(TimelineListHarness, {
+    props: {
+      list: {
+        timeline: roomTimeline,
+        onRequestHistory: () => Promise.resolve(true),
+        onRequestFuture: () => Promise.resolve(true),
+        onRead: async () => {},
+        callbacks: { onSenderProfile: () => {} },
+      },
+    },
+  });
+  const element = viewport();
+  await runAnimationFrames();
+  element.querySelector<HTMLElement>('article.message')?.focus();
+
+  await userEvent.keyboard('{ArrowDown}');
+  const group = document.activeElement;
+  expect(group).toHaveAccessibleName(/Bob left.*Carol joined/);
+
+  await userEvent.keyboard('{Enter}');
+  expect(screen.getByRole('button', { name: 'Show 2 events' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  expect(group).toHaveFocus();
+
+  await userEvent.keyboard('{ArrowDown}');
+  expect(document.activeElement).toHaveAccessibleName(/sent a call invitation/);
 });
 
 test('Enter moves into a message and Escape returns to it', async () => {

@@ -131,6 +131,7 @@
   let others = $derived(
     tiles.filter((tile) => tile.source === 'camera' && !tile.participant.local).length
   );
+  let othersLabel = $derived(ready && others > 0 ? i18n.t('call.others', { count: others }) : '');
   let failed = $derived(session.failure !== null);
   let alone = $derived(ready && tiles.length === 1 && tiles[0].participant.local === true);
 
@@ -312,19 +313,20 @@
   onfocusout={() => (chromeHeld = false)}
 >
   <header class="top chrome" data-native-video-cover>
-    <p class="status" role="status">
+    <p class="status">
       {#if busy}
         <Spinner small />
       {:else}
         <span class="live-dot {health}"></span>
       {/if}
-      <span>{statusLabel}</span>
+      <span role="status">{statusLabel}</span>
+      <span class="screen-reader-only" role="status">{othersLabel}</span>
       {#if session.startedAt !== null && !failed}
-        {@const startedAt = session.startedAt}
-        {@const durationLabel = i18n.t('call.duration')}
+        {const startedAt = $derived(session.startedAt)}
+        {const durationLabel = $derived(i18n.t('call.duration'))}
         <Tooltip label={durationLabel}>
           {#snippet trigger({ props })}
-            <span {...props} class="meta">
+            <span {...props} class="meta" role="timer">
               <TimerIcon aria-hidden="true" weight="bold" />
               <span class="screen-reader-only">{durationLabel}</span>
               {formatClockDuration(Math.max(0, Math.floor((now - startedAt) / 1000)))}
@@ -332,20 +334,18 @@
           {/snippet}
         </Tooltip>
       {/if}
-      {#if ready && others > 0}
-        {@const othersLabel = i18n.t('call.others', { count: others })}
+      {#if othersLabel}
         <Tooltip label={othersLabel}>
           {#snippet trigger({ props })}
             <span {...props} class="meta">
               <UsersIcon aria-hidden="true" weight="bold" />
-              {others}
-              <span class="screen-reader-only">{othersLabel}</span>
+              <span aria-hidden="true">{others}</span>
             </span>
           {/snippet}
         </Tooltip>
       {/if}
       {#if session.encryptsMedia && !failed}
-        {@const encryptedLabel = i18n.t('call.encrypted')}
+        {const encryptedLabel = $derived(i18n.t('call.encrypted'))}
         <Tooltip label={encryptedLabel}>
           {#snippet trigger({ props })}
             <span {...props} class="encrypted">
@@ -506,7 +506,7 @@
     style:--dock-height="{dockHeight}px"
   >
     {#if session.failure}
-      {@const failure = session.failure}
+      {const failure = $derived(session.failure)}
       <div class="failed" role="alert">
         <EmptyState title={i18n.t('call.failed')} description={i18n.t(callFailureKey(failure))}>
           {#snippet actions()}
@@ -551,7 +551,7 @@
             {#if hiddenSpeakers.length > 0 || nativeVideo}
               <ul class="speakers" aria-hidden="true">
                 {#each hiddenSpeakers as item (item.key)}
-                  {@const profile = profileOf(item.participant.identity)}
+                  {const profile = $derived(profileOf(item.participant.identity))}
                   <li>
                     <Avatar
                       src={profile.avatar}
@@ -621,8 +621,8 @@
 </section>
 
 {#snippet tile(item: CallTile, large: boolean)}
-  {@const profile = profileOf(item.participant.identity)}
-  {@const screenShare = item.participant.screenShare}
+  {const profile = $derived(profileOf(item.participant.identity))}
+  {const screenShare = $derived(item.participant.screenShare)}
   <CallParticipantTile
     participant={item.participant}
     source={item.source}

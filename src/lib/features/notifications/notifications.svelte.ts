@@ -6,7 +6,11 @@ import type { CoreClient } from '#lib/core/client.svelte.js';
 import { appName, faviconUrl } from '#lib/deployment/brand.js';
 import { recordDebugLog } from '#lib/observability/debug-log.svelte.js';
 import { electronBridge } from '#lib/platform/electron.js';
-import { deliversWebPush } from '#lib/platform/notifications.js';
+import {
+  alertsPlaySystemSound,
+  deliversWebPush,
+  postsOverDesktopBus,
+} from '#lib/platform/notifications.js';
 import { watchNativePushMessages } from '#lib/platform/native-notifications.js';
 import { hasUnread, roomNotifications, type RoomUnread } from '#lib/rooms/unread.js';
 import { preferences } from '#lib/settings/preferences.svelte.js';
@@ -14,6 +18,7 @@ import { loadMediaUrl } from '#lib/ui/media-url.js';
 
 import { parsePushPayload, webPushValidation } from '#lib/notifications/push-payload.js';
 import { isRingingCall, type PresentedAlertData } from './call-alert';
+import { postDesktopNotification, type PresentedNotification } from './desktop-notification';
 import { InAppBanners, showsBanner, type Banner } from './in-app-banners.svelte';
 import { performNotificationAction } from './native-actions';
 import { body, enabled, hidesNotificationDetails, suppressesNotifications, title } from './present';
@@ -49,7 +54,7 @@ export class NotificationCenter {
   private readonly unlisted = new Map<string, { eventId: string; shownAt: number }>();
   private readonly readRooms = new Set<string>();
   private readonly invites = new Map<string, boolean>();
-  private readonly presented = new Map<string, Notification[]>();
+  private readonly presented = new Map<string, PresentedNotification[]>();
   private readonly callAlerts = new Map<
     string,
     { timer: ReturnType<typeof setTimeout>; shown: Promise<() => void> }
@@ -326,6 +331,8 @@ export class NotificationCenter {
     const chime =
       view.noisy !== false &&
       preferences.notificationSounds &&
+      preferences.notificationChime !== 'none' &&
+      preferences.soundsNotificationVolume > 0 &&
       !streamerMode.mutesSounds &&
       allowed;
     recordDebugLog('debug', 'notification', 'sound', chime ? 'chime' : 'silent', {
@@ -336,20 +343,14 @@ export class NotificationCenter {
       direct: view.is_direct,
       encrypted: view.encrypted,
     });
-    if (chime) {
-      void playNotificationSound('notification').catch((error: unknown) => {
-        console.warn('[sable notification sound] failed', error);
-      });
-    }
+    const alerts = this.reading !== view.room_id && !suppressesNotifications();
+    const banner = alerts && showsBanner(view);
+    const system = alerts && !banner && enabled();
+    const systemSound = system && (alertsPlaySystemSound() || postsOverDesktopBus());
+    if (chime && !systemSound) playChime();
 
-    if (this.reading === view.room_id || suppressesNotifications()) return;
-    if (showsBanner(view)) {
-      this.banners.show(view);
-      return;
-    }
-    if (!enabled()) return;
-
-    void this.show(view);
+    if (banner) this.banners.show(view);
+    else if (system) void this.show(view, chime);
   }
 
   private retirePush(raw: string): void {
@@ -382,7 +383,7 @@ export class NotificationCenter {
     );
   }
 
-  private async show(view: NotificationView): Promise<void> {
+  private async show(view: NotificationView, chime: boolean): Promise<void> {
     const core = this.client;
     const open = this.open;
     if (core === null || open === null) return;
@@ -394,7 +395,7 @@ export class NotificationCenter {
           ? roomTag(view.user_id, view.room_id)
           : `${roomTag(view.user_id, view.room_id)}:${view.event_id}`,
       icon: hidesNotificationDetails() ? fallbackIcon() : await avatar(core, view),
-      silent: true,
+      silent: !(chime && alertsPlaySystemSound()),
     };
     const fromWorker = () =>
       showFromWorker(title(view), {
@@ -410,14 +411,38 @@ export class NotificationCenter {
       await fromWorker();
       return;
     }
-    let notification: Notification;
-    try {
-      notification = new Notification(title(view), options);
-    } catch {
-      await fromWorker();
-      return;
-    }
     const electron = electronBridge();
+    const bus = postsOverDesktopBus() ? electron : undefined;
+    const posted = bus
+      ? await postDesktopNotification(bus, {
+          title: title(view),
+          body: options.body,
+          icon: options.icon === fallbackIcon() ? null : options.icon,
+          sound: chime,
+        }).catch((error: unknown) => {
+          failed('posting over the desktop bus')(error);
+          return undefined;
+        })
+      : undefined;
+    if (
+      bus &&
+      chime &&
+      !posted?.playsSound &&
+      !(await bus.notificationsInhibited().catch(() => false))
+    ) {
+      playChime();
+    }
+    let notification: PresentedNotification;
+    if (posted) {
+      notification = posted.notification;
+    } else {
+      try {
+        notification = new Notification(title(view), options);
+      } catch {
+        await fromWorker();
+        return;
+      }
+    }
     if (electron && electron.platform !== 'darwin') electron.requestAttention();
 
     notification.addEventListener('click', () => {
@@ -438,6 +463,12 @@ export class NotificationCenter {
     });
     this.presented.set(view.room_id, shown);
   }
+}
+
+function playChime(): void {
+  void playNotificationSound('notification').catch((error: unknown) => {
+    console.warn('[sable notification sound] failed', error);
+  });
 }
 
 async function avatar(core: CoreClient, view: NotificationView): Promise<string> {

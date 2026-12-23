@@ -1683,8 +1683,6 @@ export type RoomUnreadView = {
 	highlight: number,
 	/**  Set by hand, so it survives a mute. */
 	marked: boolean,
-	/**  The counts may be too low: events after the read receipt aren't loaded. */
-	partial: boolean,
 };
 
 export type RoomVersionView = {
@@ -1799,6 +1797,9 @@ export type ScheduledMessageView = {
 	formatted: string | null,
 	delay_ms: number,
 	delivery_ts: number | null,
+	in_reply_to: string | null,
+	silent_reply: boolean,
+	thread_root: string | null,
 };
 
 export type SealStateView = "plain" | "sealed" | "locked";
@@ -2681,6 +2682,7 @@ export type Rpc = {
     setPresence: (params: {
 	presence: PresenceView,
 	status_message?: string | null,
+	keep_status_message?: boolean,
 }) => Promise<null>;
     setDeviceActivity: (params: {
 	active: boolean,
@@ -2905,6 +2907,9 @@ export type Rpc = {
 	name: string,
 	sound?: string | null,
 }) => Promise<null>;
+    reactionSound: (params: {
+	source: string,
+}) => Promise<string>;
     ownKeyInUse: (params: {
 	session: CallSessionId,
 	key_index: number,
@@ -3450,6 +3455,7 @@ export type Rpc = {
 }>;
     setOptions: (params: {
 	enabled: boolean,
+	names: boolean,
 	content: boolean,
 	encrypted_content: boolean,
 	sounds: boolean,
@@ -4297,6 +4303,7 @@ export type RpcMethods = {
   'calls.set_screen_sharing': Rpc['calls']['setScreenSharing'];
   'calls.set_deafened': Rpc['calls']['setDeafened'];
   'calls.send_reaction': Rpc['calls']['sendReaction'];
+  'calls.reaction_sound': Rpc['calls']['reactionSound'];
   'calls.own_key_in_use': Rpc['calls']['ownKeyInUse'];
   'calls.decline': Rpc['calls']['decline'];
   'encryption.status': Rpc['encryption']['status'];
@@ -4677,6 +4684,7 @@ export function createRpc(call: RpcCall): Rpc {
       setScreenSharing: (params) => call('calls.set_screen_sharing', params) as ReturnType<Rpc['calls']['setScreenSharing']>,
       setDeafened: (params) => call('calls.set_deafened', params) as ReturnType<Rpc['calls']['setDeafened']>,
       sendReaction: (params) => call('calls.send_reaction', params) as ReturnType<Rpc['calls']['sendReaction']>,
+      reactionSound: (params) => call('calls.reaction_sound', params) as ReturnType<Rpc['calls']['reactionSound']>,
       ownKeyInUse: (params) => call('calls.own_key_in_use', params) as ReturnType<Rpc['calls']['ownKeyInUse']>,
       decline: (params) => call('calls.decline', params) as ReturnType<Rpc['calls']['decline']>,
     },

@@ -12,6 +12,7 @@
   import { i18n } from '#lib/i18n.js';
   import { findOrJoinState } from '#lib/ui/find-or-join-state.svelte.js';
   import { afterOverlayPops } from '#lib/platform/overlay-back.svelte.js';
+  import { redact } from '#lib/privacy/redact.js';
   import { parseJoinAddress } from '#lib/rooms/join-address.js';
   import { joinErrorMessage } from '#lib/rooms/join-errors.js';
   import { joinOrKnockPath, joinOrOfferKnock, knockPagePath } from '#lib/rooms/join-or-knock.js';
@@ -206,12 +207,14 @@
           {#if previewing}
             <div class="pending" role="status"><Spinner /></div>
           {:else if preview}
-            {@const name = preview.name ?? preview.canonical_alias ?? room.address}
-            <Avatar id={preview.room_id} src={preview.avatar_url} {name} />
+            {const name = $derived(preview.name ?? preview.canonical_alias ?? room.address)}
+            <span class="room-avatar">
+              <Avatar id={preview.room_id} src={preview.avatar_url} openable={true} {name} />
+            </span>
             <div class="identity">
               <span class="name">{name}</span>
               {#if preview.canonical_alias}<span class="detail">
-                  {preview.canonical_alias}
+                  {redact(preview.canonical_alias)}
                 </span>{/if}
               {#if preview.num_joined_members != null}
                 <span class="detail">
@@ -368,5 +371,9 @@
     align-self: flex-end;
     display: flex;
     gap: var(--space-200);
+  }
+
+  .room-avatar {
+    display: inline-flex;
   }
 </style>

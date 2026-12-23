@@ -1107,8 +1107,6 @@ pub struct RoomUnreadView {
     pub highlight: u32,
     /// Set by hand, so it survives a mute.
     pub marked: bool,
-    /// The counts may be too low: events after the read receipt aren't loaded.
-    pub partial: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -2745,6 +2743,11 @@ pub struct ScheduledMessageView {
     pub delay_ms: u64,
     #[cfg_attr(feature = "typegen", specta(type = Option<specta_typescript::Number>))]
     pub delivery_ts: Option<u64>,
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub in_reply_to: Option<OwnedEventId>,
+    pub silent_reply: bool,
+    #[cfg_attr(feature = "typegen", specta(type = Option<String>))]
+    pub thread_root: Option<OwnedEventId>,
 }
 
 #[derive(Debug, Clone, Serialize)]

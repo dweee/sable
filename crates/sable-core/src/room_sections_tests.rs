@@ -78,7 +78,6 @@ fn unread(mut row: Row, unread: u32, highlight: u32) -> Row {
         notifying: unread,
         highlight,
         marked: false,
-        partial: false,
     };
     row
 }
@@ -165,6 +164,24 @@ fn sections_skip_left_and_replaced_rooms_and_list_spaces_nowhere() {
     let sections = build(&[replaced, left, space("space", &[]), row("kept")]);
 
     assert_eq!(section(&sections, HOME).rooms, ids(&["kept"]));
+}
+
+#[test]
+fn a_space_skips_the_rooms_you_left_and_the_subspaces_that_were_replaced() {
+    let mut left = row("left");
+    left.state = RoomStateView::Left;
+    let mut replaced = space("replaced", &["kept"]);
+    replaced.is_tombstoned = true;
+    let sections = build(&[
+        space("space", &["left", "kept", "replaced"]),
+        left,
+        replaced,
+        row("kept"),
+    ]);
+
+    let section = section(&sections, id("space").as_str());
+    assert_eq!(section.rooms, ids(&["kept"]));
+    assert_eq!(section.subspaces, Vec::new());
 }
 
 #[test]
@@ -530,7 +547,6 @@ fn counts(unread: u32, notifying: u32, highlight: u32, marked: bool) -> RoomUnre
         notifying,
         highlight,
         marked,
-        partial: false,
     }
 }
 
