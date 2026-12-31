@@ -45,8 +45,21 @@ jobs:
           fi
           unset basic CHECKOUT_TOKEN
           # Use tools and policy from the trusted base throughout this invocation.
+          nix --version | grep -F 'Determinate Nix 3.24.1'
+          mkdir -p /nix/var/nix/userpool
+          for number in $(seq 1 32); do
+            user="nixbld$number"; legacy=$((30000 + number)); target=$((130000 + number))
+            current=$(id -u "$user")
+            [ "$current" = "$target" ] && continue
+            if [ "$current" != "$legacy" ] || getent passwd "$target" >/dev/null; then
+              echo "Cannot isolate $user: current UID $current, target UID $target" >&2
+              exit 1
+            fi
+            flock -n "/nix/var/nix/userpool/$legacy" usermod -u "$target" "$user"
+          done
           env -u NIX_REMOTE nix-daemon > /tmp/nix-daemon.log 2>&1 &
           daemon=$!
           for n in $(seq 1 30); do [ -S /nix/var/nix/daemon-socket/socket ] && break; kill -0 "$daemon"; sleep 1; done
           test -S /nix/var/nix/daemon-socket/socket
+          test "$(readlink -f /proc/$daemon/exe)" = "$(readlink -f "$(command -v nix)")"
           NIX_REMOTE=daemon nix --extra-experimental-features 'nix-command flakes' shell --option accept-flake-config false github:NixOS/nixpkgs/1d060086d60cb76a40cf37109f979d88a5bd6396#python3 -c python3 -B ci/sync-upstream.py
